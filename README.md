@@ -138,3 +138,21 @@ after changing the instance so its world bounds and visibility stay in sync.
 The caller owns the template, instance, and draw resources. The title preview
 and game share a crate prefab, and the game updates a ball instance as physics
 moves it.
+
+## Scene editor
+
+Open **Scene Editor** from the title screen. Use **Add model** or **Add sphere**
+to place up to 64 objects. Click or tap an object to select it, or cycle with
+**Previous** and **Next**. Move the selection along X, Y, or Z, rotate it around
+Y, change its uniform scale, or delete it. Drag the preview to orbit and use
+the zoom buttons or mouse wheel to zoom. **Menu** returns to the title screen.
+Choose **Start** to play the scene as edited.
+
+**Save** and **Load** use one versioned `edited-scene.benno` file. It lives in
+the app's private storage on Android and iOS, in
+`%LOCALAPPDATA%/benno111-engene` on Windows, or under
+`${XDG_DATA_HOME:-$HOME/.local/share}/benno111-engene` on Linux. A new session
+starts with the example scene. Use **Load** to restore a saved layout.
+
+Prefabs can opt into yaw rotation with `ScenePrefab.drawRotated`. The scene
+system updates their world bounds and skips using rotated boxes as occluders.
