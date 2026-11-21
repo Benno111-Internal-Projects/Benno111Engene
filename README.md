@@ -1,0 +1,140 @@
+# benno111 engene
+
+A native C99 demo for Windows, macOS, and Linux. raylib opens the window, loads the meshes and textures, and submits draws. The project has two parts:
+
+- `framework/` builds the reusable `render-framework` library. It contains skybox rendering, imported texture cleanup, first-person camera math, and the GLSL shaders.
+- `game/` builds the `benno111-engene` executable. It contains the scene, render loop, key bindings, movement speed, and sample assets.
+
+Set `GAME_WINDOW_TITLE` in `game/game.h` to change the window title and in-game header, then rebuild.
+
+## Build and run
+
+Use CMake 3.20+ and a C compiler. CMake uses installed raylib 5.5 when available or fetches the pinned source. A Linux source build needs the raylib/GLFW development dependencies for X11 and OpenGL.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+./build/benno111-engene
+```
+
+With a multi-config generator, look for the executable and its asset folders in `build/Release/`. The sample is a UV-mapped OBJ with a material and PNG texture. Drag to orbit, scroll to zoom, press **Space** to compare the custom lighting with raylib's default shader, or use **B** for sky visibility, **G** for grid visibility, and **R** to reset the camera.
+
+On desktop, **F11** switches between borderless fullscreen and the previous window
+size. Other games can call `ToggleGameFullscreen()` from `framework/window.h`.
+
+## Movement
+
+Press **F** for first-person mode. Move with **WASD** and look with the mouse.
+Movement stays at a fixed eye height above the grid. You can pass through models.
+Press **R** to reset the first-person position, or **F** or **Esc** to return to the
+previous orbit view. Switching away from the window also releases the mouse.
+`game/main.c` defines the spawn point, speed, and key bindings. The camera math lives in `framework/camera.c`.
+
+## Bring your own assets
+
+```sh
+./build/benno111-engene path/to/mesh.glb
+./build/benno111-engene path/to/mesh.obj path/to/texture.png
+./build/benno111-engene path/to/mesh.gltf - path/to/sky-strip.png
+```
+
+- **Models** use raylib's loaders. OBJ, glTF, and GLB are the intended formats. Keep sidecar files such as OBJ materials and glTF textures next to the model or in the paths the model references.
+- **Textures** use the model's first UV set and diffuse or base-color map. The optional second argument overrides that map across all materials. Use `-` to keep the imported maps. The demo shader uses a single diffuse texture, a material tint, and a directional light.
+- **Skyboxes** accept a horizontal strip of six square faces in OpenGL order `+X, -X, +Y, -Y, +Z, -Z`. With no strip, the app creates a gradient cubemap.
+- **Shaders** live alongside the executable after building. Edit the copied GLSL files and relaunch for quick iteration. Edit the source copies under `framework/shaders/` and rebuild to keep changes in the project. Add new meshes and draw calls inside `BeginMode3D` to extend the scene.
+
+## Framework modules
+
+- **Physics** (`framework/physics.h`) steps spheres with gravity, floor collision, bounce, and settling. The demo treats the floor as an infinite plane.
+- **Input** (`framework/input.h`) reads game-defined key bindings and pointer state once per frame.
+- **UI** (`framework/ui.h`) provides immediate-mode panels and buttons with pointer hit testing. A button activates on press and can be disabled.
+- **Dynamic buffers** (`framework/dynamic_buffer.h`) provide a growable, GPU-backed triangle position buffer. Replace its active vertices with an upload, draw with a raylib material, and release it before closing the graphics context.
+
+Click **Drop ball** in orbit mode or press **P** in either camera mode. The ball bounces and settles on the grid plane. Its ground marker updates through the dynamic vertex buffer while the ball moves.
+
+## Scene, detail, and visibility
+
+- **Scene** (`framework/scene.h`) draws a caller-owned list of objects. Each entry has world-space bounds, an enable flag, and a draw callback. Bounds must cover all geometry in the callback at every LOD.
+- **Level of detail** (`framework/lod.h`) selects a level by distance from the camera to the center of the object's bounds. Give an object sorted distance thresholds, then use the selected level to choose geometry in its callback. The demo ball uses three levels of sphere tessellation.
+- **Occlusion** (`framework/occlusion.h`) skips an object if one explicit opaque box fully hides its bounds. It keeps partially visible objects and ignores blockers intersecting the camera's near plane. Only flag an object as an opaque box if all of its LODs fully cover those bounds. The bundled crate qualifies. User-supplied meshes and texture overrides are left unflagged.
+
+Press **C** to toggle occlusion culling and compare the onscreen draw counts. Drop the ball and orbit around the crate to see the ball culled when it is fully hidden.
+
+## Game logic API
+
+Include `game_logic.h` and call `RunGameLoop` after opening the raylib window. Pass
+a `GameLogic` callback table and a pointer to your game state. The starter in
+`game/main.c` shows a complete example.
+
+- `init(state)` optionally loads resources. Return `false` on failure.
+- `update(state, deltaTime)` handles input and advances gameplay. Delta time is
+  in seconds. Return `false` to quit before drawing that frame.
+- `draw(state)` renders inside the framework's `BeginDrawing` / `EndDrawing`
+  pair. The callback can open its own 3D pass with `BeginMode3D`.
+- `shutdown(state)` optionally releases resources. It runs before the caller
+  closes the window, including after a failed initialization, so it must accept
+  partially initialized state.
+
+The caller owns the game state and window. The API runs synchronously on the
+window thread. `RunGameLoop` returns `true` after a normal exit and `false`
+if the callbacks or window are invalid, or initialization fails.
+
+## Audio API
+
+`framework/audio.h` wraps a raylib `Sound` in independent voices. Create an
+alias per simultaneous playback, then call `PlayAudioVoice` with options from
+`DefaultAudioVoiceOptions`. A 2D voice uses manual stereo pan. Set `spatial`
+and `position` for 3D audio relative to the listener camera. Spatial options
+include stereo width, a pan offset, minimum and maximum distance, and no,
+linear, or inverse falloff. Audio uses stereo panning and distance gain.
+
+Both modes support gain, pitch, mute, looping, pause, resume, stop, and playback
+state. Call `UpdateAudioVoice` each frame to apply changes to the options and
+listener. Loops restart on a game update and can have a short gap. Use raylib's
+`SetMasterVolume` for device-wide gain.
+
+Initialize raylib audio and load the source sound before creating voices.
+Destroy all aliases before unloading their source and closing the audio device.
+The demo plays a 2D cue when you drop the ball and a positional sound on impact.
+Press **M** to mute or unmute the demo audio.
+
+### Background music per scene
+
+Set a scene's track in `SceneMusicSettings` from `framework/scene_music.h`.
+The demo configures its scene in `InitStarter` in `game/main.c`.
+
+```c
+SceneMusicSettings music = {
+    .path = "assets/starter-ambient.ogg",
+    .volume = 0.28f,
+    .loop = true,
+};
+SetSceneMusic(&sceneMusicPlayer, music);
+```
+
+Initialize the player to zero and load tracks with the raylib audio device
+open. Call `SetSceneMusic` when entering a scene. A null or empty path stops
+the current music. A failed load leaves it playing. Call `UpdateSceneMusic`
+each frame so raylib can refill the stream, and unload the player before
+closing the audio device. **M** mutes both music and effects in the demo.
+The track continues advancing while muted.
+
+## License
+
+This project is licensed under the [GNU General Public License v3.0](LICENSE).
+
+## Title screen and prefabs
+
+The demo opens on a title screen with a live scene preview. Click **Start** or
+press **Enter** to enter the demo. **Esc** leaves first-person mode, returns
+from orbit to the title screen, and quits from the title screen. **M** or the
+title screen's audio button toggles music and effects.
+
+`framework/prefab.h` defines `ScenePrefab`, a reusable template with local
+bounds, draw data, and optional LOD distances. Create a `PrefabInstance`
+with a position, positive uniform scale, and enabled flag. Use
+`MakePrefabSceneObject` to submit it to the scene. Rebuild that scene entry
+after changing the instance so its world bounds and visibility stay in sync.
+The caller owns the template, instance, and draw resources. The title preview
+and game share a crate prefab, and the game updates a ball instance as physics
+moves it.
