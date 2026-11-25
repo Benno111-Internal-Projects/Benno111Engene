@@ -5,6 +5,7 @@
 
 static const float contact = 0.001f;
 static const float minWalkableNormalY = 0.70710678f; // cos(45 degrees)
+static const float minClimbableNormalY = 0.42261826f; // cos(65 degrees)
 static const float gravity = 16.0f;
 
 static bool Overlaps(float center, float radius, float min, float max)
@@ -40,6 +41,12 @@ static bool IsSteep(const PlayerWorld *world, Vector3 point)
     return !world->disableSliding && GroundNormalAt(world, point).y < minWalkableNormalY;
 }
 
+static bool IsClimbing(Vector3 normal, Vector2 movement)
+{
+    return normal.y >= minClimbableNormalY && normal.y < minWalkableNormalY &&
+           Vector2DotProduct(movement, Vector2Normalize((Vector2){ -normal.x, -normal.z })) > 0.08f;
+}
+
 PlayerController SpawnPlayer(Vector2 position, const PlayerWorld *world)
 {
     PlayerController player = { .feet = { position.x, 0, position.y }, .radius = 0.30f,
@@ -64,7 +71,8 @@ PlayerController SpawnPlayer(Vector2 position, const PlayerWorld *world)
     return player;
 }
 
-static void MoveHorizontal(PlayerController *player, const PlayerWorld *world, float dt, bool xAxis)
+static void MoveHorizontal(PlayerController *player, const PlayerWorld *world, float dt, bool xAxis,
+                           bool followGround, Vector2 movement)
 {
     float *position = xAxis ? &player->feet.x : &player->feet.z;
     float *velocity = xAxis ? &player->velocity.x : &player->velocity.z;
@@ -95,15 +103,42 @@ static void MoveHorizontal(PlayerController *player, const PlayerWorld *world, f
         if (xAxis) nextFeet.x = next;
         else nextFeet.z = next;
         float nextHeight = FloorAt(world, nextFeet);
-        if (nextHeight > FloorAt(world, player->feet) + 0.00001f &&
-            nextHeight >= player->feet.y - contact && IsSteep(world, nextFeet))
+        if (!followGround && nextHeight > player->feet.y)
+        {
+            // During a jump the terrain is a horizontal obstacle until the feet clear it.
+            // In particular, the rising vertical step must never start inside the slope.
             next = start;
+        }
+        else if (followGround && nextHeight > FloorAt(world, player->feet) + 0.00001f && !world->disableSliding)
+        {
+            Vector3 normal = GroundNormalAt(world, nextFeet);
+            if (normal.y < minWalkableNormalY && !IsClimbing(normal, movement))
+                next = start;
+        }
+
+        if (next != start && followGround && nextHeight > player->feet.y)
+        {
+            // The extra rise from following terrain must also clear overhead geometry.
+            PlayerController candidate = *player;
+            candidate.feet = nextFeet;
+            for (size_t i = 0; i < world->boxCount; ++i)
+            {
+                BoundingBox box = world->boxes[i];
+                if (player->feet.y + player->height <= box.min.y + contact &&
+                    nextHeight + player->height > box.min.y + contact && OverBox(&candidate, box))
+                {
+                    next = start;
+                    break;
+                }
+            }
+        }
     }
     *position = next;
     if (next != desired) *velocity = 0;
 }
 
-static void MoveVertical(PlayerController *player, const PlayerWorld *world, float dt, bool followGround)
+static void MoveVertical(PlayerController *player, const PlayerWorld *world, float dt, bool followGround,
+                         Vector2 movement)
 {
     float start = player->feet.y;
     float next = start + player->velocity.y * dt;
@@ -128,7 +163,11 @@ static void MoveVertical(PlayerController *player, const PlayerWorld *world, flo
         {
             next = landing;
             player->velocity.y = 0;
-            player->sliding = !onBox && IsSteep(world, player->feet);
+            if (!onBox && !world->disableSliding)
+            {
+                Vector3 normal = GroundNormalAt(world, player->feet);
+                player->sliding = normal.y < minWalkableNormalY && !IsClimbing(normal, movement);
+            }
             player->grounded = !player->sliding;
         }
     }
@@ -165,6 +204,14 @@ void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput 
     if (length > 1) movement = Vector2Scale(movement, 1 / length);
     Vector2 desired = Vector2Scale(movement, input.sprint ? 18.3f : 4.1f);
 
+    float ground = FloorAt(world, player->feet);
+    if (player->feet.y < ground - contact)
+    {
+        // Recover an overlap left by an old save or a terrain edit.
+        player->feet.y = ground;
+        player->velocity.y = fmaxf(0, player->velocity.y);
+    }
+
     for (int i = 0; i < steps; ++i)
     {
         player->groundGrace = player->grounded ? 0.08f : (player->sliding ? 0 : fmaxf(0, player->groundGrace - step));
@@ -180,9 +227,17 @@ void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput 
             fabsf(player->feet.y - FloorAt(world, player->feet)) <= 2 * contact;
         Vector2 target = desired;
         Vector2 slide = { 0 };
-        if (player->sliding)
+        Vector3 normal = followGround && !world->disableSliding ?
+            GroundNormalAt(world, player->feet) : (Vector3){ 0, 1, 0 };
+        bool climbing = IsClimbing(normal, movement);
+        if (climbing)
         {
-            Vector3 normal = GroundNormalAt(world, player->feet);
+            // Limit speed along the surface even while sprinting.
+            float speed = Vector2Length(target);
+            target = Vector2Scale(target, normal.y * fminf(1, 3.2f / speed));
+        }
+        else if (player->sliding)
+        {
             Vector2 downhill = { normal.x, normal.z };
             Vector2 downhillDirection = Vector2Normalize(downhill);
             float uphillSpeed = fminf(Vector2DotProduct(target, downhillDirection), 0);
@@ -190,16 +245,16 @@ void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput 
             slide = Vector2Scale(downhill, gravity * normal.y);
         }
 
-        float response = player->grounded ? 24.0f : (player->sliding ? 3.5f : 9.0f);
+        float response = (player->grounded || climbing) ? 24.0f : (player->sliding ? 3.5f : 9.0f);
         float approach = fminf(response * step, 1);
         player->velocity.x = Lerp(player->velocity.x, target.x, approach) + slide.x * step;
         player->velocity.z = Lerp(player->velocity.z, target.y, approach) + slide.y * step;
         if (target.x == 0 && slide.x == 0 && fabsf(player->velocity.x) < 0.01f) player->velocity.x = 0;
         if (target.y == 0 && slide.y == 0 && fabsf(player->velocity.z) < 0.01f) player->velocity.z = 0;
         player->velocity.y -= gravity * step;
-        MoveHorizontal(player, world, step, true);
-        MoveHorizontal(player, world, step, false);
-        MoveVertical(player, world, step, followGround);
+        MoveHorizontal(player, world, step, true, followGround, movement);
+        MoveHorizontal(player, world, step, false, followGround, movement);
+        MoveVertical(player, world, step, followGround, movement);
     }
 }
 
