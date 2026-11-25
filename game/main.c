@@ -293,7 +293,7 @@ static void ResetStarterPlayer(StarterGame *game, const PlayerWorld *world)
 }
 
 static void MoveStarterPlayer(StarterGame *game, const PlayerWorld *world, Vector2 movement,
-                              Vector2 look, bool jump, bool sprint, float dt)
+                              Vector2 look, bool jump, bool jumpHeld, bool sprint, float dt)
 {
     game->walk.position = GetPlayerEye(&game->player);
     UpdateWalkCamera(&game->camera, &game->walk, look, Vector2Zero(), 0);
@@ -303,6 +303,7 @@ static void MoveStarterPlayer(StarterGame *game, const PlayerWorld *world, Vecto
     PlayerInput input = {
         .movement = Vector2Add(Vector2Scale(right, movement.x), Vector2Scale(forward, movement.y)),
         .jumpPressed = jump,
+        .jumpReleased = !jumpHeld,
         .sprint = sprint,
     };
     StepPlayer(&game->player, world, input, dt);
@@ -454,12 +455,13 @@ static bool UpdateStarter(void *state, float deltaTime)
         };
         movement = Vector2Add(movement, touchInput.movement);
         MoveStarterPlayer(game, &world, movement, mouse,
-            actions[ACTION_SPACE].pressed || touchInput.jumpPressed, actions[ACTION_SPRINT].down, deltaTime);
+            actions[ACTION_SPACE].pressed || touchInput.jumpPressed,
+            actions[ACTION_SPACE].down || touchInput.jumpHeld, actions[ACTION_SPRINT].down, deltaTime);
     }
     else
     {
         if (actions[ACTION_SPACE].pressed) game->custom = !game->custom;
-        if (game->playerSpawned) StepPlayer(&game->player, &world, (PlayerInput){ 0 }, deltaTime);
+        if (game->playerSpawned) StepPlayer(&game->player, &world, (PlayerInput){ .jumpReleased = true }, deltaTime);
         if (actions[ACTION_RESET].pressed) { game->yaw = 0.65f; game->pitch = 0.34f; game->distance = 5.5f; }
         if (pointer.down && !game->pointerCaptured)
         {

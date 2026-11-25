@@ -30,6 +30,7 @@ typedef struct PlayerInput {
     Vector2 movement; // World-space X and Z input, with magnitude up to 1.
     bool jumpPressed;
     bool sprint;
+    bool jumpReleased; // Cancel a queued jump when the input is no longer held.
 } PlayerInput;
 
 // The supplied position uses world X and Z. The world determines the spawn height.

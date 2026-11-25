@@ -89,6 +89,7 @@ PlayerTouchInput ReadPlayerTouch(PlayerTouch *touch)
         }
     }
     touch->movement = input.movement;
+    input.jumpHeld = touch->jumpId >= 0;
     return input;
 }
 

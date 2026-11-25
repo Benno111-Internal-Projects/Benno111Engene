@@ -189,7 +189,8 @@ static void MoveVertical(PlayerController *player, const PlayerWorld *world, flo
 
 void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput input, float dt)
 {
-    if (input.jumpPressed) player->jumpBuffered = true;
+    if (input.jumpReleased) player->jumpBuffered = false;
+    else if (input.jumpPressed) player->jumpBuffered = true;
     if (!(dt > 0.0f)) return;
     if (world->disableSliding && player->sliding)
     {
@@ -215,7 +216,8 @@ void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput 
     for (int i = 0; i < steps; ++i)
     {
         player->groundGrace = player->grounded ? 0.08f : (player->sliding ? 0 : fmaxf(0, player->groundGrace - step));
-        if (player->jumpBuffered && player->groundGrace > 0)
+        // A tap reported as already released can still jump immediately.
+        if ((player->jumpBuffered || (i == 0 && input.jumpPressed)) && player->groundGrace > 0)
         {
             player->velocity.y = 9.1f;
             player->grounded = false;

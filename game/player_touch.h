@@ -12,7 +12,7 @@ typedef struct PlayerTouch {
 typedef struct PlayerTouchInput {
     Vector2 movement;
     Vector2 look;
-    bool jumpPressed;
+    bool jumpPressed, jumpHeld;
 } PlayerTouchInput;
 
 bool HasPlayerTouchControls(void);
