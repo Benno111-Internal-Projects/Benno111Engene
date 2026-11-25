@@ -2,7 +2,7 @@
 
 A native C99 demo for Windows, macOS, and Linux. raylib opens the window, loads the meshes and textures, and submits draws. The project has two parts:
 
-- `framework/` builds the reusable `render-framework` library. It contains skybox rendering, imported texture cleanup, first-person camera math, and the GLSL shaders.
+- `framework/` builds the reusable `render-framework` library. It contains skybox rendering, imported texture cleanup, and first-person camera math.
 - `game/` builds the `benno111-engene` executable. It contains the scene, render loop, key bindings, movement speed, and sample assets.
 
 Set `GAME_WINDOW_TITLE` in `game/game.h` to change the window title and in-game header, then rebuild.
@@ -52,7 +52,7 @@ can supply their own bounds and ground-height sampler through
 - **Models** use raylib's loaders. OBJ, glTF, and GLB are the intended formats. Keep sidecar files such as OBJ materials and glTF textures next to the model or in the paths the model references.
 - **Textures** use the model's first UV set and diffuse or base-color map. The optional second argument overrides that map across all materials. Use `-` to keep the imported maps. The demo shader uses a single diffuse texture, a material tint, and a directional light.
 - **Skyboxes** accept a horizontal strip of six square faces in OpenGL order `+X, -X, +Y, -Y, +Z, -Z`. With no strip, the app creates a gradient cubemap.
-- **Shaders** live alongside the executable after building. Edit the copied GLSL files and relaunch for quick iteration. Edit the source copies under `framework/shaders/` and rebuild to keep changes in the project. Add new meshes and draw calls inside `BeginMode3D` to extend the scene.
+- **Shaders** live alongside the executable after building. Edit the copied GLSL files and relaunch for quick iteration. Edit the source copies under `game/shaders/` and rebuild to keep changes in the project. Add new meshes and draw calls inside `BeginMode3D` to extend the scene.
 
 ## Framework modules
 
