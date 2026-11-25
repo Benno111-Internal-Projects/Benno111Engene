@@ -12,6 +12,19 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(SDL_SHARED OFF CACHE BOOL "" FORCE)
     set(SDL_STATIC ON CACHE BOOL "" FORCE)
     set(SDL_TEST OFF CACHE BOOL "" FORCE)
+    # SDL 2.32.10 probes these libc symbols individually. Use the known iOS
+    # SDK results so Xcode can skip the matching configure-time compilations.
+    foreach(symbol IN ITEMS
+            STRTOD MALLOC CALLOC REALLOC FREE GETENV SETENV PUTENV UNSETENV
+            BSEARCH QSORT ABS BCOPY MEMSET MEMCPY MEMMOVE MEMCMP STRLEN STRLCPY STRLCAT
+            INDEX RINDEX STRCHR STRRCHR STRSTR STRTOK_R STRTOL STRTOUL STRTOLL STRTOULL
+            ATOI ATOF STRCMP STRNCMP STRCASECMP)
+        set(HAVE_${symbol} 1)
+    endforeach()
+    foreach(symbol IN ITEMS _STRREV _STRUPR _STRLWR ITOA _LTOA _UITOA _ULTOA _I64TOA _UI64TOA _STRICMP)
+        set(HAVE_${symbol} 0)
+    endforeach()
+
     FetchContent_Declare(SDL2
         URL https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.10
         URL_HASH SHA256=03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b
