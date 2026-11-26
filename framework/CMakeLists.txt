@@ -48,7 +48,10 @@ if(NOT TARGET raylib)
     FetchContent_MakeAvailable(raylib)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(ANDROID)
+    include("${CMAKE_CURRENT_LIST_DIR}/android_raylib_viewport.cmake")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    include("${CMAKE_CURRENT_LIST_DIR}/ios_raylib_viewport.cmake")
     # On iOS, miniaudio uses Objective-C AVAudioSession inside raylib's raudio.c.
     get_target_property(raylib_source_dir raylib SOURCE_DIR)
     set_source_files_properties("${raylib_source_dir}/raudio.c"

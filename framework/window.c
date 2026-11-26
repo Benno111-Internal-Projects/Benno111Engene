@@ -35,6 +35,9 @@ void PrepareWindowFrame(void)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, info.info.uikit.framebuffer);
         glBindRenderbuffer(GL_RENDERBUFFER, info.info.uikit.colorbuffer);
+        int width, height;
+        SDL_GL_GetDrawableSize(window, &width, &height);
+        if (width > 0 && height > 0) rlViewport(0, 0, width, height);
     }
 #endif
     if (rlGetVersion() == RL_OPENGL_ES_20)
