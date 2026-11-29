@@ -9,7 +9,7 @@ Set `GAME_WINDOW_TITLE` in `game/game.h` to change the window title and in-game 
 
 ## Build and run
 
-Use CMake 3.20+ and a C compiler. CMake uses installed raylib 5.5 when available or fetches the pinned source. A Linux source build needs the raylib/GLFW development dependencies for X11 and OpenGL.
+Use CMake 3.20+, a C compiler, and Python 3.9+ for model conversion. CMake uses installed raylib 5.5 when available or fetches the pinned source. A Linux source build needs the raylib/GLFW development dependencies for X11 and OpenGL.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -21,6 +21,27 @@ With a multi-config generator, look for the executable and its asset folders in 
 
 On desktop, **F11** switches between borderless fullscreen and the previous window
 size. Other games can call `ToggleGameFullscreen()` from `framework/window.h`.
+
+### Build-time model conversion
+
+Desktop Windows and Linux builds and the iOS bundle build run the host converter
+through `benno111_model_assets_command` in `framework/model_assets.cmake`.
+Android Gradle builds can run the same tool when generating their merged assets.
+
+```sh
+python3 tools/convert_models.py --target android --source game/assets --output build/android-models
+```
+
+The tool emits `<name>.<target>.glb` for each static OBJ, preserving relative paths,
+triangle order, UVs, normals and supported diffuse materials. It uses 16-bit indices
+and splits mobile primitives at 16,384 vertices. The Python API is
+`convert_model(source, target)`. It returns GLB bytes and raises an error for
+unsupported source data. Author OBJ polygons as triangles or convex faces.
+The converter supports MTL diffuse colors and PNG/JPEG diffuse textures.
+Keep pre-existing GLB and glTF assets in the regular asset copy.
+
+Include `model_assets.h` and call `LoadPlatformModel(objPath)` to load the
+matching sidecar, with raylib OBJ loading as a fallback for source-only assets.
 
 ## Player controls
 

@@ -1,3 +1,4 @@
+#include "model_assets.h"
 #include "game.h"
 
 #if defined(BENNO_IOS)
@@ -156,7 +157,7 @@ static bool InitStarter(void *state)
         return false;
 #endif
     const char *assetPath = game->modelPath ? game->modelPath : TextFormat("%ssample.obj", assetsDir);
-    game->model = LoadModel(assetPath);
+    game->model = LoadPlatformModel(assetPath);
     if (!IsModelValid(game->model) || game->model.meshes[0].vertexCount == 0) return false;
     if (game->texturePath)
     {

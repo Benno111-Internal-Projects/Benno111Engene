@@ -18,7 +18,11 @@ else()
 endif()
 target_link_libraries(benno111-engene PRIVATE render-framework)
 
+
 if(NOT ANDROID)
+    include("${BENNO111_MODEL_ASSET_API}")
+    benno111_model_assets_command(convert_models "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+        "$<TARGET_FILE_DIR:benno111-engene>/assets")
     set_target_properties(benno111-engene PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
     set(shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
     if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -28,13 +32,17 @@ if(NOT ANDROID)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:benno111-engene>/assets"
             COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${shader_dir}" "$<TARGET_FILE_DIR:benno111-engene>/shaders")
+                "${shader_dir}" "$<TARGET_FILE_DIR:benno111-engene>/shaders"
+            ${convert_models}
+            VERBATIM)
     else()
         add_custom_target(render-assets ALL
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:benno111-engene>/assets"
             COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${shader_dir}" "$<TARGET_FILE_DIR:benno111-engene>/shaders")
+                "${shader_dir}" "$<TARGET_FILE_DIR:benno111-engene>/shaders"
+            ${convert_models}
+            VERBATIM)
         add_dependencies(benno111-engene render-assets)
     endif()
 endif()

@@ -1,3 +1,4 @@
+#include "model_assets.h"
 #include "render.h"
 #include "rlgl.h"
 
@@ -97,8 +98,11 @@ static Model ConfigureSkybox(Model sky, const char *path, Shader shader)
     // DrawMesh binds the cube UVs even when they are unused on the non-VAO path.
     if (shader.locs[SHADER_LOC_VERTEX_TEXCOORD01] < 0)
         shader.locs[SHADER_LOC_VERTEX_TEXCOORD01] = RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD;
-    sky.materials[0].shader = shader;
-    SetMaterialTexture(&sky.materials[0], MATERIAL_MAP_CUBEMAP, cubemap);
+    for (int i = 0; i < sky.materialCount; ++i)
+    {
+        sky.materials[i].shader = shader;
+        SetMaterialTexture(&sky.materials[i], MATERIAL_MAP_CUBEMAP, cubemap);
+    }
     return sky;
 }
 
@@ -109,7 +113,7 @@ Model LoadSkybox(const char *path, Shader shader)
 
 Model LoadSkyboxFromObj(const char *meshPath, const char *path, Shader shader)
 {
-    return ConfigureSkybox(LoadModel(meshPath), path, shader);
+    return ConfigureSkybox(LoadPlatformModel(meshPath), path, shader);
 }
 
 void UnloadSkybox(Model sky)
