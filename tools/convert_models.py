@@ -232,14 +232,11 @@ def main():
             if dest.is_file() and dest.read_bytes() == data:
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
-                temp = Path(output.name)
-                try:
-                    output.write(data)
-                    output.close()
-                    temp.replace(dest)
-                finally:
-                    temp.unlink(missing_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
+                temp = Path(staging) / dest.name
+                temp.write_bytes(data)
+                temp.chmod(0o644)
+                temp.replace(dest)
     except (OSError, ValueError, OverflowError, struct.error) as error:
         parser.exit(1, f"Model conversion failed: {error}\n")
 
