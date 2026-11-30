@@ -3,16 +3,17 @@
 get_target_property(raylib_src raylib SOURCE_DIR)
 set(android_backend "${raylib_src}/platforms/rcore_android.c")
 file(READ "${android_backend}" android_source)
-if(NOT android_source MATCHES "bennoNativeFramebuffer")
-    function(replace_android_viewport_source old new)
-        string(FIND "${android_source}" "${old}" offset)
-        if(offset EQUAL -1)
-            message(FATAL_ERROR "The pinned raylib Android viewport code changed")
-        endif()
-        string(REPLACE "${old}" "${new}" result "${android_source}")
-        set(android_source "${result}" PARENT_SCOPE)
-    endfunction()
 
+function(replace_android_viewport_source old new)
+    string(FIND "${android_source}" "${old}" offset)
+    if(offset EQUAL -1)
+        message(FATAL_ERROR "The pinned raylib Android viewport code changed")
+    endif()
+    string(REPLACE "${old}" "${new}" result "${android_source}")
+    set(android_source "${result}" PARENT_SCOPE)
+endfunction()
+
+if(NOT android_source MATCHES "bennoNativeFramebuffer")
     replace_android_viewport_source(
         [=[static PlatformData platform = { 0 };   // Platform specific data]=]
         [=[static PlatformData platform = { 0 };   // Platform specific data
@@ -91,5 +92,36 @@ static bool bennoNativeFramebuffer;]=])
             break;
         case APP_CMD_CONFIG_CHANGED:]=])
 
+endif()
+
+# Apply this upgrade to fresh raylib sources and existing patched build trees.
+if(NOT android_source MATCHES "bennoViewportAfterSwap")
+    replace_android_viewport_source(
+        [=[// Swap back buffer with front buffer (screen drawing)
+void SwapScreenBuffer(void)
+{
+    eglSwapBuffers(platform.device, platform.surface);
+}]=]
+        [=[static void UpdateNativeSurfaceViewport(void); // bennoViewportAfterSwap
+
+// Swap back buffer with front buffer (screen drawing)
+void SwapScreenBuffer(void)
+{
+    if (eglSwapBuffers(platform.device, platform.surface))
+        UpdateNativeSurfaceViewport();
+}]=])
+    replace_android_viewport_source(
+        [=[    CORE.Window.currentFbo = CORE.Window.screen;
+    rlSetFramebufferWidth(width);]=]
+        [=[    CORE.Window.currentFbo = CORE.Window.screen;
+    CORE.Window.renderOffset.x = CORE.Window.renderOffset.y = 0;
+    CORE.Window.screenScale = MatrixIdentity();
+    rlSetFramebufferWidth(width);]=])
+    replace_android_viewport_source(
+        [=[        case APP_CMD_CONTENT_RECT_CHANGED:
+            UpdateNativeSurfaceViewport();]=]
+        [=[        case APP_CMD_CONTENT_RECT_CHANGED:
+        case APP_CMD_WINDOW_REDRAW_NEEDED:
+            UpdateNativeSurfaceViewport();]=])
     file(WRITE "${android_backend}" "${android_source}")
 endif()
