@@ -62,7 +62,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 
 add_library(render-framework STATIC
-    render.c camera.c physics.c input.c ui.c dynamic_buffer.c
+    render.c model_assets.c camera.c physics.c input.c ui.c dynamic_buffer.c
     scene.c lod.c occlusion.c game_logic.c audio.c scene_music.c window.c prefab.c terrain.c player.c)
 target_include_directories(render-framework PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 if(MSVC)
@@ -83,4 +83,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_sources(render-framework PRIVATE ios_touch.c)
     target_compile_definitions(render-framework PRIVATE RENDER_FRAMEWORK_IOS)
     target_link_libraries(render-framework PRIVATE SDL2::SDL2)
+endif()
+
+include(model_assets.cmake)
+if(BENNO111_MODEL_TARGET)
+    target_compile_definitions(render-framework PRIVATE BENNO111_MODEL_TARGET="${BENNO111_MODEL_TARGET}")
 endif()

@@ -6,4 +6,5 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 
 add_subdirectory(framework)
+set(BENNO111_MODEL_ASSET_API "${CMAKE_CURRENT_SOURCE_DIR}/framework/model_assets.cmake")
 add_subdirectory(game)
