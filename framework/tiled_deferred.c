@@ -1,4 +1,5 @@
 #include "tiled_deferred.h"
+#include "tiled_light_grid.h"
 #include "raymath.h"
 #include "rlgl.h"
 #include <stdlib.h>
@@ -126,32 +127,10 @@ static void BinLights(EngineDeferred *r,Camera3D camera,const EnginePointLight *
 {
     memset(r->tiles,0,(size_t)r->cols*r->rows*ENGINE_TILE_LIGHTS);
     Matrix view=MatrixLookAt(camera.position,camera.target,camera.up);
-    float f=1.0f/tanf(camera.fovy*DEG2RAD*.5f),aspect=(float)r->width/r->height;
+    float focal=1.0f/tanf(camera.fovy*DEG2RAD*.5f);
     for(int i=0;i<count;++i){
-        float radius=lights[i].radius;
-        if(!(radius>0)) continue;
         Vector3 p=Vector3Transform(lights[i].position,view);
-        float depth=-p.z;
-        if(depth+radius<=0) continue;
-        int x0=0,y0=0,x1=r->cols-1,y1=r->rows-1;
-        if(depth-radius>0.01f){
-            float left=1e20f,right=-1e20f,bottom=1e20f,top=-1e20f;
-            for(int z=-1;z<=1;z+=2)for(int y=-1;y<=1;y+=2)for(int x=-1;x<=1;x+=2){
-                float d=depth+z*radius;
-                float px=(p.x+x*radius)*f/(d*aspect),py=(p.y+y*radius)*f/d;
-                left=fminf(left,px);right=fmaxf(right,px);bottom=fminf(bottom,py);top=fmaxf(top,py);
-            }
-            if(right<-1||left>1||top<-1||bottom>1)continue;
-            x0=(int)(Clamp(left*.5f+.5f,0,1)*r->width/16);
-            x1=(int)(Clamp(right*.5f+.5f,0,1)*r->width/16);
-            y0=(int)(Clamp(bottom*.5f+.5f,0,1)*r->height/16);
-            y1=(int)(Clamp(top*.5f+.5f,0,1)*r->height/16);
-            if(x1>=r->cols)x1=r->cols-1;if(y1>=r->rows)y1=r->rows-1;
-        }
-        for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
-            unsigned char *tile=r->tiles+((size_t)y*r->cols+x)*ENGINE_TILE_LIGHTS;
-            for(int j=0;j<ENGINE_TILE_LIGHTS;++j)if(!tile[j]){tile[j]=(unsigned char)(i+1);break;}
-        }
+        EngineBinViewLight(r->tiles,r->width,r->height,p.x,p.y,-p.z,lights[i].radius,focal,i+1);
     }
     UpdateTexture(r->tileTexture,r->tiles);
 }
