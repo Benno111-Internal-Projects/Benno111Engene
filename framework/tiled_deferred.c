@@ -298,6 +298,9 @@ static void MobileGeometry(EngineDeferred *r,RenderTexture2D target,Camera3D cam
     EngineRenderPass pass;
     (void)r;
     EngineBeginRenderTarget(&pass,target);
+    // Hardware dithering can corrupt the low byte of packed depth.
+    GLboolean dither=glIsEnabled(GL_DITHER);
+    glDisable(GL_DITHER);
     ClearBackground((Color){0,0,0,0});
     rlDisableColorBlend();
     BeginMode3D(camera);
@@ -307,6 +310,7 @@ static void MobileGeometry(EngineDeferred *r,RenderTexture2D target,Camera3D cam
     SetGeometryPass(shaders,shaderCount,0,farPlane);
     EndMode3D();
     EngineEndRenderTarget(&pass);
+    if(dither)glEnable(GL_DITHER);
     rlEnableColorBlend();
 }
 static void MobileResolve(EngineDeferred *r,Camera3D camera,const EnginePointLight *lights,int count,float farPlane)
@@ -378,12 +382,14 @@ bool EngineDeferredRender(EngineDeferred *r,Camera3D camera,const EnginePointLig
     // opaque geometry with color writes disabled to restore native depth.
     BeginMode3D(camera);
     rlDrawRenderBatchActive();
+    GLboolean previousMask[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK,previousMask);
     glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
     SetGeometryPass(shaders,shaderCount,3,farPlane);
     draw(user);
     rlDrawRenderBatchActive();
     SetGeometryPass(shaders,shaderCount,0,farPlane);
-    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glColorMask(previousMask[0],previousMask[1],previousMask[2],previousMask[3]);
     EndMode3D();
     return true;
 #else

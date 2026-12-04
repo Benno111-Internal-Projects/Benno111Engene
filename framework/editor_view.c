@@ -3,13 +3,15 @@
 #include "rlgl.h"
 #if defined(RENDER_FRAMEWORK_IOS)
 #include <OpenGLES/ES2/gl.h>
+#elif defined(RENDER_FRAMEWORK_MOBILE)
+#include <GLES2/gl2.h>
 #endif
 
 static EngineRenderPass SaveDrawable(void)
 {
     EngineRenderPass state = {0};
     rlDrawRenderBatchActive();
-#if defined(RENDER_FRAMEWORK_IOS)
+#if defined(RENDER_FRAMEWORK_MOBILE)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &state.framebuffer);
     glGetIntegerv(GL_VIEWPORT, state.viewport);
 #endif
@@ -19,7 +21,7 @@ static EngineRenderPass SaveDrawable(void)
 }
 static void RestoreDrawable(EngineRenderPass state)
 {
-#if defined(RENDER_FRAMEWORK_IOS)
+#if defined(RENDER_FRAMEWORK_MOBILE)
     rlEnableFramebuffer((unsigned int)state.framebuffer);
     rlViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);
 #endif
