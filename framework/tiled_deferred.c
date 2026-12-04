@@ -1,5 +1,11 @@
 #include "tiled_deferred.h"
 #include "tiled_light_grid.h"
+#include "editor_view.h"
+#if defined(RENDER_FRAMEWORK_IOS)
+#include <OpenGLES/ES2/gl.h>
+#elif defined(RENDER_FRAMEWORK_MOBILE)
+#include <GLES2/gl2.h>
+#endif
 #include "raymath.h"
 #include "rlgl.h"
 #include <stdlib.h>
@@ -47,10 +53,24 @@ static const char *resolveFragment =
 "}\n"
 "\n";
 
-bool EngineDeferredSupported(void)
+static bool DesktopDeferredSupported(void)
 {
     int version=rlGetVersion();
     return version==RL_OPENGL_33 || version==RL_OPENGL_43;
+}
+bool EngineDeferredSupported(void)
+{
+    if(DesktopDeferredSupported()) return true;
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    if(rlGetVersion()==RL_OPENGL_ES_20 || rlGetVersion()==RL_OPENGL_ES_30) {
+        GLint range[2]={0},precision=0,uniforms=0,units=0;
+        glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER,GL_HIGH_FLOAT,range,&precision);
+        glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS,&uniforms);
+        glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);
+        return precision>=16 && uniforms>=32 && units>=3;
+    }
+#endif
+    return false;
 }
 void EngineDeferredGeometry(Shader shader,bool enabled)
 {
@@ -61,11 +81,16 @@ void EngineDeferredGeometry(Shader shader,bool enabled)
 }
 static void ReleaseBuffers(EngineDeferred *r)
 {
-    if(r->gbuffer.texture.id) rlUnloadTexture(r->gbuffer.texture.id);
-    if(r->normal.id) rlUnloadTexture(r->normal.id);
-    // raylib owns and releases the attached depth texture with the framebuffer.
-    if(r->gbuffer.id) rlUnloadFramebuffer(r->gbuffer.id);
-    else if(r->gbuffer.depth.id) rlUnloadTexture(r->gbuffer.depth.id);
+    if(r->mobile) {
+        EngineUnloadRenderTarget(&r->gbuffer);
+        EngineUnloadRenderTarget(&r->mobileNormal);
+    } else {
+        if(r->gbuffer.texture.id) rlUnloadTexture(r->gbuffer.texture.id);
+        if(r->normal.id) rlUnloadTexture(r->normal.id);
+        // raylib releases the attached depth texture with the framebuffer.
+        if(r->gbuffer.id) rlUnloadFramebuffer(r->gbuffer.id);
+        else if(r->gbuffer.depth.id) rlUnloadTexture(r->gbuffer.depth.id);
+    }
     if(r->tileTexture.id) UnloadTexture(r->tileTexture);
     free(r->tiles);
     r->tiles=NULL;r->gbuffer=(RenderTexture2D){0};r->normal=(Texture2D){0};r->tileTexture=(Texture2D){0};
@@ -112,7 +137,7 @@ fail:
 }
 bool EngineDeferredBegin(EngineDeferred *r,Camera3D camera)
 {
-    if(!EngineDeferredSupported()||rlGetActiveFramebuffer()!=0||camera.projection!=CAMERA_PERSPECTIVE||
+    if(!DesktopDeferredSupported()||rlGetActiveFramebuffer()!=0||camera.projection!=CAMERA_PERSPECTIVE||
        !Prepare(r,GetRenderWidth(),GetRenderHeight())) return false;
     BeginTextureMode(r->gbuffer);
     rlActiveDrawBuffers(2);
@@ -165,4 +190,203 @@ void EngineDeferredEnd(EngineDeferred *r,Camera3D camera,const EnginePointLight 
     rlDrawRenderBatchActive();
     rlDisableDepthTest();
     EndShaderMode();
+}
+
+static void SetGeometryPass(const Shader *shaders,int count,int mode,float farPlane)
+{
+    for(int i=0;i<count;++i) {
+        int loc=GetShaderLocation(shaders[i],"deferredGeometry");
+        if(loc>=0) SetShaderValue(shaders[i],loc,&mode,SHADER_UNIFORM_INT);
+        if(mode!=0) {
+            loc=GetShaderLocation(shaders[i],"deferredFar");
+            if(loc>=0) SetShaderValue(shaders[i],loc,&farPlane,SHADER_UNIFORM_FLOAT);
+        }
+    }
+}
+#if defined(RENDER_FRAMEWORK_MOBILE)
+enum { MOBILE_DEFERRED_LIGHTS=8 };
+static const char *mobileVertex =
+"#version 100\n"
+"precision highp float;\n"
+"attribute vec3 vertexPosition;\n"
+"attribute vec2 vertexTexCoord;\n"
+"uniform mat4 mvp;\n"
+"varying highp vec2 deferredUv;\n"
+"void main(){deferredUv=vertexTexCoord;gl_Position=mvp*vec4(vertexPosition,1.0);}\n";
+static const char *mobileFragment =
+"#version 100\n"
+"precision highp float;\n"
+"varying highp vec2 deferredUv;\n"
+"uniform sampler2D texture0;\n"
+"uniform sampler2D normalBuffer;\n"
+"uniform sampler2D tileBuffer;\n"
+"uniform vec2 bufferSize;\n"
+"uniform vec2 tileSize;\n"
+"uniform vec3 cameraPosition;\n"
+"uniform vec3 cameraForward;\n"
+"uniform vec3 cameraRight;\n"
+"uniform vec3 cameraUp;\n"
+"uniform vec2 rayScale;\n"
+"uniform float farPlane;\n"
+"uniform vec4 lightPositions[8];\n"
+"uniform vec4 lightColors[8];\n"
+"vec3 decodeNormal(vec2 e){\n"
+"    vec2 p=e*2.0-1.0;\n"
+"    vec3 n=vec3(p,1.0-abs(p.x)-abs(p.y));\n"
+"    if(n.z<0.0)n.xy=(1.0-abs(n.yx))*(step(vec2(0.0),n.xy)*2.0-1.0);\n"
+"    return normalize(n);\n"
+"}\n"
+"void main(){\n"
+"    vec2 pixel=min(floor(deferredUv*bufferSize),bufferSize-1.0);\n"
+"    vec2 uv=(pixel+0.5)/bufferSize;\n"
+"    vec4 a=texture2D(texture0,uv);\n"
+"    if(a.a<0.5)discard;\n"
+"    vec4 packedData=texture2D(normalBuffer,uv);\n"
+"    vec3 n=decodeNormal(packedData.rg);\n"
+"    vec2 bytes=floor(packedData.ba*255.0+0.5);\n"
+"    float depth=(bytes.x*256.0+bytes.y)*farPlane/65535.0;\n"
+"    vec2 ndc=uv*2.0-1.0;\n"
+"    vec3 pos=cameraPosition+depth*(cameraForward+cameraRight*ndc.x*rayScale.x+cameraUp*ndc.y*rayScale.y);\n"
+"    float sun=max(dot(n,normalize(vec3(.5,1.0,.6))),0.0);\n"
+"    vec3 lit=a.rgb*(vec3(.58,.65,.73)+sun*vec3(.24,.20,.15));\n"
+"    vec2 tile=floor(pixel/16.0);\n"
+"    vec4 ids0=floor(texture2D(tileBuffer,(vec2(tile.x*2.0,tile.y)+0.5)/tileSize)*255.0+0.5);\n"
+"    vec4 ids1=floor(texture2D(tileBuffer,(vec2(tile.x*2.0+1.0,tile.y)+0.5)/tileSize)*255.0+0.5);\n"
+"    // Constant-bounded loop keeps uniform-array indexing valid on GLSL ES 100.\n"
+"    for(int i=0;i<8;i++){\n"
+"        vec4 id=vec4(float(i+1));\n"
+"        if(any(equal(ids0,id))||any(equal(ids1,id))){\n"
+"            vec3 delta=lightPositions[i].xyz-pos;\n"
+"            float distance=length(delta);\n"
+"            float falloff=max(0.0,1.0-distance/max(.001,lightPositions[i].w));\n"
+"            float diffuse=max(0.0,dot(n,delta/max(distance,.001)));\n"
+"            lit+=a.rgb*lightColors[i].rgb*lightColors[i].a*falloff*falloff*(.15+.85*diffuse);\n"
+"        }\n"
+"    }\n"
+"    gl_FragColor=vec4(lit,1.0);\n"
+"}\n";
+static bool PrepareMobile(EngineDeferred *r,int w,int h)
+{
+    if(r->failed||w<=0||h<=0||w>8192||h>8192)return false;
+    if(r->mobile&&r->width==w&&r->height==h&&r->gbuffer.id&&r->mobileNormal.id)return true;
+    ReleaseBuffers(r);
+    r->mobile=true;
+    if(!r->resolve.id)r->resolve=LoadShaderFromMemory(mobileVertex,mobileFragment);
+    if(!IsShaderValid(r->resolve)||r->resolve.id==rlGetShaderIdDefault())goto fail;
+    r->gbuffer=EngineLoadRenderTarget(w,h);
+    r->mobileNormal=EngineLoadRenderTarget(w,h);
+    if(!IsRenderTextureValid(r->gbuffer)||!IsRenderTextureValid(r->mobileNormal))goto fail;
+    SetTextureFilter(r->gbuffer.texture,TEXTURE_FILTER_POINT);
+    SetTextureFilter(r->mobileNormal.texture,TEXTURE_FILTER_POINT);
+    r->cols=(w+15)/16;r->rows=(h+15)/16;
+    r->tiles=calloc((size_t)r->cols*r->rows,ENGINE_TILE_LIGHTS);
+    if(!r->tiles)goto fail;
+    r->tileTexture=BufferTexture(r->cols*2,r->rows,r->tiles);
+    if(!r->tileTexture.id)goto fail;
+    SetTextureFilter(r->tileTexture,TEXTURE_FILTER_POINT);
+    r->width=w;r->height=h;
+    return true;
+fail:
+    EngineDeferredClose(r);r->failed=true;
+    TraceLog(LOG_WARNING,"Mobile tiled deferred unavailable; using forward rendering");
+    return false;
+}
+static void MobileGeometry(EngineDeferred *r,RenderTexture2D target,Camera3D camera,
+                           const Shader *shaders,int shaderCount,int mode,float farPlane,
+                           EngineDeferredDrawOpaque draw,void *user)
+{
+    EngineRenderPass pass;
+    (void)r;
+    EngineBeginRenderTarget(&pass,target);
+    ClearBackground((Color){0,0,0,0});
+    rlDisableColorBlend();
+    BeginMode3D(camera);
+    SetGeometryPass(shaders,shaderCount,mode,farPlane);
+    draw(user);
+    rlDrawRenderBatchActive();
+    SetGeometryPass(shaders,shaderCount,0,farPlane);
+    EndMode3D();
+    EngineEndRenderTarget(&pass);
+    rlEnableColorBlend();
+}
+static void MobileResolve(EngineDeferred *r,Camera3D camera,const EnginePointLight *lights,int count,float farPlane)
+{
+    if(count>MOBILE_DEFERRED_LIGHTS)count=MOBILE_DEFERRED_LIGHTS;
+    BinLights(r,camera,lights,count);
+    Vector4 positions[MOBILE_DEFERRED_LIGHTS]={{0}},colors[MOBILE_DEFERRED_LIGHTS]={{0}};
+    for(int i=0;i<count;++i){
+        positions[i]=(Vector4){lights[i].position.x,lights[i].position.y,lights[i].position.z,lights[i].radius};
+        colors[i]=(Vector4){lights[i].color.x,lights[i].color.y,lights[i].color.z,lights[i].intensity};
+    }
+    Vector3 forward=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
+    Vector3 right=Vector3Normalize(Vector3CrossProduct(forward,camera.up));
+    Vector3 up=Vector3CrossProduct(right,forward);
+    float tangent=tanf(camera.fovy*DEG2RAD*.5f);
+    Vector2 size={(float)r->width,(float)r->height},tileSize={(float)r->cols*2,(float)r->rows};
+    Vector2 rayScale={tangent*size.x/size.y,tangent};
+    Shader s=r->resolve;
+    BeginShaderMode(s);
+    SetShaderValue(s,GetShaderLocation(s,"bufferSize"),&size,SHADER_UNIFORM_VEC2);
+    SetShaderValue(s,GetShaderLocation(s,"tileSize"),&tileSize,SHADER_UNIFORM_VEC2);
+    SetShaderValue(s,GetShaderLocation(s,"cameraPosition"),&camera.position,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,GetShaderLocation(s,"cameraForward"),&forward,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,GetShaderLocation(s,"cameraRight"),&right,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,GetShaderLocation(s,"cameraUp"),&up,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,GetShaderLocation(s,"rayScale"),&rayScale,SHADER_UNIFORM_VEC2);
+    SetShaderValue(s,GetShaderLocation(s,"farPlane"),&farPlane,SHADER_UNIFORM_FLOAT);
+    SetShaderValueV(s,GetShaderLocation(s,"lightPositions[0]"),positions,SHADER_UNIFORM_VEC4,MOBILE_DEFERRED_LIGHTS);
+    SetShaderValueV(s,GetShaderLocation(s,"lightColors[0]"),colors,SHADER_UNIFORM_VEC4,MOBILE_DEFERRED_LIGHTS);
+    SetShaderValueTexture(s,GetShaderLocation(s,"normalBuffer"),r->mobileNormal.texture);
+    SetShaderValueTexture(s,GetShaderLocation(s,"tileBuffer"),r->tileTexture);
+    rlDisableDepthTest();
+    DrawTexturePro(r->gbuffer.texture,(Rectangle){0,0,size.x,-size.y},
+                   (Rectangle){0,0,(float)GetScreenWidth(),(float)GetScreenHeight()},(Vector2){0},0,WHITE);
+    rlDrawRenderBatchActive();
+    EndShaderMode();
+}
+#endif
+
+bool EngineDeferredRender(EngineDeferred *r,Camera3D camera,const EnginePointLight *lights,int count,
+                          const Shader *shaders,int shaderCount,EngineDeferredDrawOpaque draw,void *user)
+{
+    if(!r||!draw||!shaders||shaderCount<=0||camera.projection!=CAMERA_PERSPECTIVE||
+       !EngineDeferredSupported()||r->failed)return false;
+    for(int i=0;i<shaderCount;++i)
+        if(!IsShaderValid(shaders[i])||GetShaderLocation(shaders[i],"deferredGeometry")<0)return false;
+    if(!lights||count<0)count=0;
+    float farPlane=(float)rlGetCullDistanceFar();
+    if(!(farPlane>0))return false;
+    if(DesktopDeferredSupported()){
+        if(!EngineDeferredBegin(r,camera))return false;
+        SetGeometryPass(shaders,shaderCount,1,farPlane);
+        draw(user);
+        rlDrawRenderBatchActive();
+        SetGeometryPass(shaders,shaderCount,0,farPlane);
+        EngineDeferredEnd(r,camera,lights,count);
+        return true;
+    }
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    // The iOS drawable is a nonzero native framebuffer; capture/restore it via
+    // the engine render-target API instead of assuming framebuffer zero.
+    GLint viewport[4]={0};
+    glGetIntegerv(GL_VIEWPORT,viewport);
+    if(!PrepareMobile(r,viewport[2],viewport[3]))return false;
+    MobileGeometry(r,r->gbuffer,camera,shaders,shaderCount,1,farPlane,draw,user);
+    MobileGeometry(r,r->mobileNormal,camera,shaders,shaderCount,2,farPlane,draw,user);
+    MobileResolve(r,camera,lights,count,farPlane);
+    // GLES2 does not guarantee fragment-depth output or depth blits. Replay
+    // opaque geometry with color writes disabled to restore native depth.
+    BeginMode3D(camera);
+    rlDrawRenderBatchActive();
+    glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+    SetGeometryPass(shaders,shaderCount,3,farPlane);
+    draw(user);
+    rlDrawRenderBatchActive();
+    SetGeometryPass(shaders,shaderCount,0,farPlane);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    EndMode3D();
+    return true;
+#else
+    return false;
+#endif
 }
