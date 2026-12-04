@@ -49,7 +49,7 @@ void StepPhysicsSphereOnSurface(PhysicsSphere *body, PhysicsGroundHeight height,
     StepSphere(body, 0, height, surface, dt);
 }
 
-static bool PhysicsPointInBox(Vector3 point, BoundingBox box)
+bool PhysicsPointInBox(Vector3 point, BoundingBox box)
 {
     return point.x >= box.min.x && point.x <= box.max.x &&
            point.y >= box.min.y && point.y <= box.max.y &&
