@@ -21,4 +21,7 @@ typedef float (*PhysicsGroundHeight)(const void *surface, float x, float z);
 void StepPhysicsSphereOnSurface(PhysicsSphere *body, PhysicsGroundHeight height,
                                const void *surface, float dt);
 
+// Sweep a point against an AABB and resolve initial overlap with a small contact offset.
+Vector3 ResolvePhysicsPointBox(Vector3 previous, Vector3 point, BoundingBox box);
+
 #endif

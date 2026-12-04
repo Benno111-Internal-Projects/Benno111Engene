@@ -38,4 +38,19 @@ PlayerController SpawnPlayer(Vector2 position, const PlayerWorld *world);
 void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput input, float dt);
 Vector3 GetPlayerEye(const PlayerController *player);
 
+typedef struct ClimbStamina {
+    float used, recoveryDelay;
+    bool exhausted;
+} ClimbStamina;
+
+void StepClimbingPlayer(PlayerController *player, ClimbStamina *stamina, const PlayerWorld *world,
+                        PlayerInput input, float dt);
+
+// The caller supplies camera yaw/pitch and water surface elevation in world units.
+// This integrates motion and collisions; oxygen, damage and water regions are game rules.
+void StepSwimmingPlayer(PlayerController *player, const PlayerWorld *world, bool paddle,
+                        float yaw, float pitch, float surface, float dt);
+// Convert local right/forward input into world X/Z using a forward vector.
+Vector2 PlayerRelativeMovement(Vector2 movement, Vector2 forward);
+
 #endif

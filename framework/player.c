@@ -264,3 +264,159 @@ Vector3 GetPlayerEye(const PlayerController *player)
 {
     return Vector3Add(player->feet, (Vector3){ 0, player->eyeHeight, 0 });
 }
+
+static float GroundHeight(const PlayerWorld *world, float x, float z)
+{
+    return world->groundHeight ? world->groundHeight(world->ground, x, z) : 0;
+}
+
+static Vector3 GroundNormal(const PlayerWorld *world, Vector2 point)
+{
+    if (world->groundNormal) return world->groundNormal(world->ground, point.x, point.y);
+    const float sample = 0.05f;
+    float dx = GroundHeight(world, point.x + sample, point.y) - GroundHeight(world, point.x - sample, point.y);
+    float dz = GroundHeight(world, point.x, point.y + sample) - GroundHeight(world, point.x, point.y - sample);
+    return Vector3Normalize((Vector3){-dx, 2 * sample, -dz});
+}
+
+static Vector2 UphillDirection(const PlayerController *player, const PlayerWorld *world, Vector2 movement)
+{
+    if (world->disableSliding || (!player->grounded && !player->sliding)) return Vector2Zero();
+    Vector2 feet = {player->feet.x, player->feet.z};
+    if (fabsf(player->feet.y - GroundHeight(world, feet.x, feet.y)) > 0.04f) return Vector2Zero();
+
+    Vector3 normal = GroundNormal(world, feet);
+    if (normal.y >= 0.70710678f)
+    {
+        Vector2 ahead = Vector2Add(feet, Vector2Scale(Vector2Normalize(movement), 0.16f));
+        normal = GroundNormal(world, ahead);
+    }
+    if (normal.y < 0.42261826f || normal.y >= 0.70710678f) return Vector2Zero();
+    return Vector2Normalize((Vector2){-normal.x, -normal.z});
+}
+
+// Use the same axis-aligned footprint that the physics controller uses for walls.
+static bool PushesIntoWall(const PlayerController *player, const PlayerWorld *world, Vector2 movement)
+{
+    Vector3 feet = player->feet;
+    float r = player->radius;
+    const float reach = 0.09f;
+    for (size_t i = 0; i < world->boxCount; ++i)
+    {
+        BoundingBox box = world->boxes[i];
+        if (feet.y >= box.max.y - 0.01f || feet.y + player->height <= box.min.y + 0.10f) continue;
+        if (feet.z + r > box.min.z + 0.02f && feet.z - r < box.max.z - 0.02f &&
+            ((movement.x > 0.14f && fabsf(feet.x + r - box.min.x) <= reach) ||
+             (movement.x < -0.14f && fabsf(feet.x - r - box.max.x) <= reach))) return true;
+        if (feet.x + r > box.min.x + 0.02f && feet.x - r < box.max.x - 0.02f &&
+            ((movement.y > 0.14f && fabsf(feet.z + r - box.min.z) <= reach) ||
+             (movement.y < -0.14f && fabsf(feet.z - r - box.max.z) <= reach))) return true;
+    }
+    return false;
+}
+
+static Vector2 RemoveUphill(Vector2 movement, Vector2 uphill)
+{
+    return Vector2Subtract(movement, Vector2Scale(uphill, fmaxf(0, Vector2DotProduct(movement, uphill))));
+}
+
+void StepClimbingPlayer(PlayerController *player, ClimbStamina *stamina, const PlayerWorld *world,
+                        PlayerInput input, float dt)
+{
+    if (!(dt > 0)) return;
+    dt = fminf(dt, 0.1f);
+    Vector2 uphill = UphillDirection(player, world, input.movement);
+    bool hill = Vector2DotProduct(input.movement, uphill) > 0.08f;
+    bool wall = !stamina->exhausted && !input.jumpReleased &&
+                PushesIntoWall(player, world, input.movement);
+    if (stamina->exhausted && hill)
+    {
+        input.movement = RemoveUphill(input.movement, uphill);
+        Vector2 velocity = RemoveUphill((Vector2){player->velocity.x, player->velocity.z}, uphill);
+        player->velocity.x = velocity.x;
+        player->velocity.z = velocity.y;
+        hill = false;
+    }
+    if (wall)
+    {
+        input.sprint = input.jumpPressed = player->jumpBuffered = false;
+        player->grounded = player->sliding = false;
+        player->groundGrace = 0;
+        player->velocity.y = 3.4f;
+    }
+    float heightBefore = player->feet.y;
+    StepPlayer(player, world, input, dt);
+    if (wall || (hill && !input.jumpPressed && player->feet.y > heightBefore + 0.001f))
+    {
+        stamina->used = fminf(1, stamina->used + dt * (wall ? 0.245f : 0.145f));
+        stamina->recoveryDelay = 0.85f;
+        stamina->exhausted = stamina->used >= 1;
+    }
+    else if (player->grounded && !player->sliding)
+    {
+        stamina->recoveryDelay = fmaxf(0, stamina->recoveryDelay - dt);
+        if (stamina->recoveryDelay == 0)
+        {
+            stamina->used = fmaxf(0, stamina->used - 0.38f * dt);
+            if (stamina->used <= 0.75f) stamina->exhausted = false;
+        }
+    }
+}
+
+static bool SwimHitsBox(const PlayerController *player, const PlayerWorld *physics, Vector3 point)
+{
+    for (size_t i = 0; i < physics->boxCount; ++i)
+    {
+        BoundingBox box = physics->boxes[i];
+        if (point.x + player->radius > box.min.x && point.x - player->radius < box.max.x &&
+            point.z + player->radius > box.min.z && point.z - player->radius < box.max.z &&
+            point.y + player->height > box.min.y && point.y < box.max.y) return true;
+    }
+    return false;
+}
+
+void StepSwimmingPlayer(PlayerController *player, const PlayerWorld *physics, bool paddle,
+                        float yaw, float pitch, float surface, float dt)
+{
+    if (!(dt > 0.0f)) return;
+    dt = fminf(dt, 0.1f);
+    pitch = Clamp(pitch, -1.15f, 1.15f);
+    float thrust = paddle ? 5.5f : 0;
+    Vector3 target = { thrust * sinf(yaw) * cosf(pitch),
+                       thrust * sinf(pitch) + 0.75f,
+                       thrust * cosf(yaw) * cosf(pitch) };
+    player->velocity = Vector3Lerp(player->velocity, target, 1 - expf(-8 * dt));
+    player->grounded = player->sliding = player->jumpBuffered = false;
+    player->groundGrace = 0;
+
+    int steps = (int)ceilf(dt * 120);
+    if (!steps) return;
+    float step = dt / steps;
+    for (int i = 0; i < steps; ++i)
+    {
+        Vector3 next = player->feet;
+        float floor = FloorAt(physics, next);
+        next.y = fmaxf(floor, fminf(surface - player->eyeHeight + 0.18f, next.y + player->velocity.y * step));
+        if (!SwimHitsBox(player, physics, next)) player->feet.y = next.y;
+        else player->velocity.y = 0;
+
+        for (int axis = 0; axis < 2; ++axis)
+        {
+            next = player->feet;
+            float *speed = axis ? &player->velocity.z : &player->velocity.x;
+            if (axis) next.z += *speed * step;
+            else next.x += *speed * step;
+            // Let the shoreline lift the swimmer onto a gently rising bank.
+            next.y = fmaxf(next.y, FloorAt(physics, next));
+            if (next.y - player->feet.y <= 0.23f && !SwimHitsBox(player, physics, next))
+                player->feet = next;
+            else *speed = 0;
+        }
+    }
+}
+
+Vector2 PlayerRelativeMovement(Vector2 movement, Vector2 forward)
+{
+    Vector2 right = {-forward.y, forward.x};
+    return Vector2Add(Vector2Scale(right, movement.x), Vector2Scale(forward, movement.y));
+}

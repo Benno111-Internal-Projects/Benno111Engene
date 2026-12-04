@@ -89,3 +89,12 @@ include(model_assets.cmake)
 if(BENNO111_MODEL_TARGET)
     target_compile_definitions(render-framework PRIVATE BENNO111_MODEL_TARGET="${BENNO111_MODEL_TARGET}")
 endif()
+
+# Opt-in host-only regression executable; do not add work to production/mobile builds.
+option(BENNO111_BUILD_PHYSICS_TESTS "Build engine player physics regression tests" OFF)
+if(BENNO111_BUILD_PHYSICS_TESTS AND NOT CMAKE_CROSSCOMPILING)
+    enable_testing()
+    add_executable(engine-player-physics-test "${CMAKE_CURRENT_LIST_DIR}/../tests/player_physics_test.c")
+    target_link_libraries(engine-player-physics-test PRIVATE render-framework)
+    add_test(NAME engine-player-physics COMMAND engine-player-physics-test)
+endif()
