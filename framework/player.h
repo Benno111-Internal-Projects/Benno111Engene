@@ -53,4 +53,7 @@ void StepSwimmingPlayer(PlayerController *player, const PlayerWorld *world, bool
 // Convert local right/forward input into world X/Z using a forward vector.
 Vector2 PlayerRelativeMovement(Vector2 movement, Vector2 forward);
 
+// Apply an impulse away from a hazard, falling back to the current facing direction.
+void ApplyPlayerKnockback(PlayerController *player, Vector3 origin, Vector2 fallback, float speed, float lift);
+
 #endif

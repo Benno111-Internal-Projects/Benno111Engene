@@ -25,5 +25,10 @@ int main(void)
     assert(resolved.x < -1);
     Vector2 m=PlayerRelativeMovement((Vector2){1,0},(Vector2){0,1});
     assert(m.x==-1 && m.y==0);
+    p.feet=(Vector3){2,0,0};p.grounded=true;p.jumpBuffered=true;
+    ApplyPlayerKnockback(&p,(Vector3){0,0,0},(Vector2){0,1},4,3);
+    assert(p.velocity.x==4 && p.velocity.y==3 && !p.grounded && !p.jumpBuffered);
+    ApplyPlayerKnockback(&p,p.feet,(Vector2){0,-1},4,3);
+    assert(p.velocity.z==-4);
     return 0;
 }

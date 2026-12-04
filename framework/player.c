@@ -420,3 +420,14 @@ Vector2 PlayerRelativeMovement(Vector2 movement, Vector2 forward)
     Vector2 right = {-forward.y, forward.x};
     return Vector2Add(Vector2Scale(right, movement.x), Vector2Scale(forward, movement.y));
 }
+
+void ApplyPlayerKnockback(PlayerController *player, Vector3 origin, Vector2 fallback, float speed, float lift)
+{
+    Vector2 away = {player->feet.x-origin.x, player->feet.z-origin.z};
+    if (Vector2LengthSqr(away)<0.0001f) away = fallback;
+    if (Vector2LengthSqr(away)<0.0001f) away = (Vector2){0,1};
+    away = Vector2Scale(Vector2Normalize(away),speed);
+    player->velocity = (Vector3){away.x,lift,away.y};
+    player->grounded = player->sliding = player->jumpBuffered = false;
+    player->groundGrace = 0;
+}
