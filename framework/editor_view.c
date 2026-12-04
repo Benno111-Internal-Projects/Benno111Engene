@@ -1,0 +1,126 @@
+#include "editor_view.h"
+#include "raymath.h"
+#include "rlgl.h"
+#if defined(RENDER_FRAMEWORK_IOS)
+#include <OpenGLES/ES2/gl.h>
+#endif
+
+static EngineRenderPass SaveDrawable(void)
+{
+    EngineRenderPass state = {0};
+    rlDrawRenderBatchActive();
+#if defined(RENDER_FRAMEWORK_IOS)
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &state.framebuffer);
+    glGetIntegerv(GL_VIEWPORT, state.viewport);
+#endif
+    state.width = rlGetFramebufferWidth();
+    state.height = rlGetFramebufferHeight();
+    return state;
+}
+static void RestoreDrawable(EngineRenderPass state)
+{
+#if defined(RENDER_FRAMEWORK_IOS)
+    rlEnableFramebuffer((unsigned int)state.framebuffer);
+    rlViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);
+#endif
+    rlSetFramebufferWidth(state.width);
+    rlSetFramebufferHeight(state.height);
+}
+RenderTexture2D EngineLoadRenderTarget(int width, int height)
+{
+    EngineRenderPass state = SaveDrawable();
+    RenderTexture2D target = LoadRenderTexture(width,height);
+    RestoreDrawable(state);
+    if (target.texture.id) SetTextureFilter(target.texture,TEXTURE_FILTER_BILINEAR);
+    return target;
+}
+void EngineUnloadRenderTarget(RenderTexture2D *target)
+{
+    if (!target) return;
+    if (target->id || target->texture.id || target->depth.id) {
+        EngineRenderPass state = SaveDrawable();
+        UnloadRenderTexture(*target);
+        RestoreDrawable(state);
+    }
+    *target = (RenderTexture2D){0};
+}
+void EngineBeginRenderTarget(EngineRenderPass *pass, RenderTexture2D target)
+{
+    *pass = SaveDrawable();
+    BeginTextureMode(target);
+}
+void EngineEndRenderTarget(const EngineRenderPass *pass)
+{
+    EndTextureMode();
+    RestoreDrawable(*pass);
+}
+void EngineOrbitStop(EngineOrbitCamera *camera) { camera->dragging = false; }
+void EngineOrbitAdjust(EngineOrbitCamera *camera, float orbit, float tilt, float distance, float minTilt)
+{
+    camera->orbit += orbit;
+    camera->tilt = Clamp(camera->tilt + tilt,minTilt,1.45f);
+    camera->distance = Clamp(camera->distance + distance,25,230);
+}
+void EngineOrbitDrag(EngineOrbitCamera *camera, InputPointer pointer, Rectangle viewport, float minTilt, bool zoom)
+{
+    bool inside = CheckCollisionPointRec(pointer.position,viewport);
+    if (pointer.pressed) {
+        camera->dragging = inside;
+        camera->pointer = pointer.position;
+    }
+    if (camera->dragging && pointer.down) {
+        Vector2 delta = Vector2Subtract(pointer.position,camera->pointer);
+        EngineOrbitAdjust(camera,delta.x*0.006f,-delta.y*0.006f,0,minTilt);
+        camera->pointer = pointer.position;
+    }
+    if (!pointer.down) EngineOrbitStop(camera);
+    if (zoom && inside && pointer.wheel) EngineOrbitAdjust(camera,0,0,-7*pointer.wheel,minTilt);
+}
+Camera3D EngineOrbitView(const EngineOrbitCamera *camera, Vector3 target, float distance, float minTilt)
+{
+    float tilt = fmaxf(minTilt,camera->tilt), horizontal = cosf(tilt)*distance;
+    return (Camera3D){
+        .position = {target.x+cosf(camera->orbit)*horizontal,target.y+sinf(tilt)*distance,target.z+sinf(camera->orbit)*horizontal},
+        .target=target,.up={0,1,0},.fovy=57,.projection=CAMERA_PERSPECTIVE
+    };
+}
+Ray EnginePreviewRay(RenderTexture2D target, Rectangle viewport, Vector2 pointer, Camera3D camera, double nearPlane, double farPlane)
+{
+    int w=target.texture.width,h=target.texture.height;
+    Vector2 pixel={(pointer.x-viewport.x)*w/viewport.width,(pointer.y-viewport.y)*h/viewport.height};
+    double near=rlGetCullDistanceNear(),far=rlGetCullDistanceFar();
+    if (nearPlane>0 && farPlane>nearPlane) rlSetClipPlanes(nearPlane,farPlane);
+    Ray ray=GetScreenToWorldRayEx(pixel,camera,w,h);
+    rlSetClipPlanes(near,far);
+    return ray;
+}
+Rectangle EngineEditorToolBounds(Rectangle map, Vector2 inset, int screenWidth, int screenHeight, int tool, int count, bool touch)
+{
+    if (count<=0 || tool<0 || tool>=count) return (Rectangle){0};
+    float left=map.x+map.width+16,available=fmaxf(0,screenWidth-left-inset.x-16);
+    int columns=touch && count>20 && available>=360 ? 3 : 2;
+    int rows=(count+columns-1)/columns;
+    float width=fmaxf(0,(available-4*(columns-1))/columns);
+    float step=fmaxf(4,fminf(touch?64:43,(screenHeight-100.0f-2*inset.y)/rows));
+    return (Rectangle){left+(tool%columns)*(width+4),53+inset.y+(tool/columns)*step,width,step-4};
+}
+void EngineBeginPreview(EnginePreviewPass *pass, RenderTexture2D target, Camera3D camera, Color background, double nearPlane, double farPlane)
+{
+    EngineBeginRenderTarget(&pass->render,target);
+    ClearBackground(background);
+    pass->nearPlane=rlGetCullDistanceNear();
+    pass->farPlane=rlGetCullDistanceFar();
+    if (nearPlane>0 && farPlane>nearPlane) rlSetClipPlanes(nearPlane,farPlane);
+    BeginMode3D(camera);
+}
+void EngineEndPreview(const EnginePreviewPass *pass)
+{
+    EndMode3D();
+    rlSetClipPlanes(pass->nearPlane,pass->farPlane);
+    EngineEndRenderTarget(&pass->render);
+}
+void EngineDrawPreview(RenderTexture2D target, Rectangle viewport)
+{
+    Texture2D texture=target.texture;
+    DrawTexturePro(texture,(Rectangle){0,0,(float)texture.width,-(float)texture.height},viewport,(Vector2){0},0,WHITE);
+}
