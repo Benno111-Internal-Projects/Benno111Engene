@@ -4,6 +4,9 @@
 #include <stdbool.h>
 
 bool CanToggleGameFullscreen(void);
+// Load the executable's embedded Windows icon into the native window.
+// Returns false on unsupported platforms or if the resource is missing.
+bool EngineSetWindowIconResource(int resourceId);
 
 // Restore the screen framebuffer and render state before clearing a new frame.
 void PrepareWindowFrame(void);

@@ -33,6 +33,20 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     FetchContent_MakeAvailable(SDL2)
 endif()
 
+# Desktop applications load one shared engine and one shared raylib instance.
+# Mobile keeps its existing NativeActivity / signed application linkage.
+set(engine_shared_default ON)
+if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(engine_shared_default OFF)
+endif()
+option(BENNO111_SHARED_ENGINE "Build the desktop engine as a shared library" ${engine_shared_default})
+if(BENNO111_SHARED_ENGINE AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+    message(FATAL_ERROR "Shared mobile engine packaging is not implemented yet")
+endif()
+# Limit the dependency option to this directory; do not change game dependencies.
+set(BUILD_SHARED_LIBS ${BENNO111_SHARED_ENGINE})
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+
 # Always use the audited, pinned source so the security backport applies.
 # An arbitrary installed raylib 5.5 may lack the fixes.
 if(NOT TARGET raylib)
@@ -63,16 +77,45 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         "$<LINK_LIBRARY:FRAMEWORK,AudioToolbox>")
 endif()
 
-add_library(render-framework STATIC
+find_package(Threads REQUIRED)
+if(BENNO111_SHARED_ENGINE)
+    set(engine_library_type SHARED)
+else()
+    set(engine_library_type STATIC)
+endif()
+add_library(render-framework ${engine_library_type}
     render.c tiled_deferred.c editor_view.c model_assets.c camera.c physics.c input.c ui.c dynamic_buffer.c
-    scene.c lod.c occlusion.c game_logic.c audio.c scene_music.c window.c prefab.c terrain.c player.c)
+    scene.c lod.c occlusion.c game_logic.c audio.c scene_music.c window.c prefab.c terrain.c player.c
+    game_window.c gamepad_input.c music_worker.c)
 target_include_directories(render-framework PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 if(MSVC)
     target_compile_features(render-framework PUBLIC c_std_11)
 else()
-    target_compile_features(render-framework PUBLIC c_std_99)
+    target_compile_features(render-framework PUBLIC c_std_11)
 endif()
-target_link_libraries(render-framework PUBLIC raylib)
+target_link_libraries(render-framework PUBLIC raylib PRIVATE Threads::Threads)
+if(WIN32)
+    target_sources(render-framework PRIVATE window_win32.c)
+    target_link_libraries(render-framework PRIVATE user32)
+endif()
+if(BENNO111_SHARED_ENGINE)
+    get_target_property(raylib_kind raylib TYPE)
+    if(NOT raylib_kind STREQUAL "SHARED_LIBRARY")
+        message(FATAL_ERROR "Shared engine requires shared raylib")
+    endif()
+    target_compile_definitions(raylib INTERFACE USE_LIBTYPE_SHARED)
+    set_target_properties(render-framework PROPERTIES
+        OUTPUT_NAME benno111-engine WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    foreach(runtime_target IN ITEMS render-framework raylib)
+        set_target_properties(${runtime_target} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
+            LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set_target_properties(${runtime_target} PROPERTIES
+                BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
+        endif()
+    endforeach()
+endif()
 if(UNIX AND NOT APPLE)
     target_link_libraries(render-framework PUBLIC m)
 endif()

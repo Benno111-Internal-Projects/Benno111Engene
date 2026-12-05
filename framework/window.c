@@ -8,6 +8,20 @@
 #include <SDL_syswm.h>
 #endif
 
+#if defined(_WIN32)
+bool EngineApplyNativeIcon(void *handle, int resourceId);
+#endif
+
+bool EngineSetWindowIconResource(int resourceId)
+{
+#if defined(_WIN32)
+    return IsWindowReady() && EngineApplyNativeIcon(GetWindowHandle(),resourceId);
+#else
+    (void)resourceId;
+    return false;
+#endif
+}
+
 bool CanToggleGameFullscreen(void)
 {
 #if defined(RENDER_FRAMEWORK_MOBILE)
