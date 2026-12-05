@@ -47,6 +47,7 @@ static const char *resolveFragment =
 "            float diffuse=max(0.0,dot(n,delta/max(distance,.001)));\n"
 "            lit+=a.rgb*lightColors[id].rgb*lightColors[id].a*falloff*falloff*(.15+.85*diffuse);\n"
 "        }\n"
+"        if(ids.w==0) break;\n"
 "    }\n"
 "    finalColor=vec4(lit,1.0);\n"
 "    gl_FragDepth=depth;\n"
@@ -93,6 +94,8 @@ static void ReleaseBuffers(EngineDeferred *r)
     }
     if(r->tileTexture.id) UnloadTexture(r->tileTexture);
     free(r->tiles);
+    free(r->uploadedTiles);
+    r->uploadedTiles=NULL;
     r->tiles=NULL;r->gbuffer=(RenderTexture2D){0};r->normal=(Texture2D){0};r->tileTexture=(Texture2D){0};
     r->width=r->height=0;
 }
@@ -106,13 +109,36 @@ static Texture2D BufferTexture(int w,int h,const void *data)
 {
     return (Texture2D){rlLoadTexture(data,w,h,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8,1),w,h,1,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
 }
+// Uniform locations belong to the linked program, not the framebuffer size.
+static void CacheResolveLocations(EngineDeferred *r)
+{
+    r->resolveLoc.bufferSize=GetShaderLocation(r->resolve,"bufferSize");
+    r->resolveLoc.lightPositions=GetShaderLocation(r->resolve,"lightPositions[0]");
+    r->resolveLoc.lightColors=GetShaderLocation(r->resolve,"lightColors[0]");
+    r->resolveLoc.normalBuffer=GetShaderLocation(r->resolve,"normalBuffer");
+    r->resolveLoc.tileBuffer=GetShaderLocation(r->resolve,"tileBuffer");
+    if(r->mobile){
+        r->resolveLoc.tileSize=GetShaderLocation(r->resolve,"tileSize");
+        r->resolveLoc.cameraPosition=GetShaderLocation(r->resolve,"cameraPosition");
+        r->resolveLoc.cameraForward=GetShaderLocation(r->resolve,"cameraForward");
+        r->resolveLoc.cameraRight=GetShaderLocation(r->resolve,"cameraRight");
+        r->resolveLoc.cameraUp=GetShaderLocation(r->resolve,"cameraUp");
+        r->resolveLoc.rayScale=GetShaderLocation(r->resolve,"rayScale");
+        r->resolveLoc.farPlane=GetShaderLocation(r->resolve,"farPlane");
+    }else{
+        r->resolveLoc.inverseViewProjection=GetShaderLocation(r->resolve,"inverseViewProjection");
+        r->resolveLoc.depthBuffer=GetShaderLocation(r->resolve,"depthBuffer");
+    }
+}
 static bool Prepare(EngineDeferred *r,int w,int h)
 {
     if(r->failed||w<=0||h<=0||w>8192||h>8192) return false;
     if(r->width==w&&r->height==h&&r->gbuffer.id) return true;
     ReleaseBuffers(r);
-    if(!r->resolve.id) r->resolve=LoadShaderFromMemory(NULL,resolveFragment);
+    bool newResolve=!r->resolve.id;
+    if(newResolve) r->resolve=LoadShaderFromMemory(NULL,resolveFragment);
     if(!IsShaderValid(r->resolve)||r->resolve.id==rlGetShaderIdDefault()) goto fail;
+    if(newResolve)CacheResolveLocations(r);
     r->gbuffer.id=rlLoadFramebuffer();
     r->gbuffer.texture=BufferTexture(w,h,NULL);
     r->normal=BufferTexture(w,h,NULL);
@@ -125,7 +151,8 @@ static bool Prepare(EngineDeferred *r,int w,int h)
     if(!rlFramebufferComplete(r->gbuffer.id)) goto fail;
     r->cols=(w+15)/16;r->rows=(h+15)/16;
     r->tiles=calloc((size_t)r->cols*r->rows,ENGINE_TILE_LIGHTS);
-    if(!r->tiles) goto fail;
+    r->uploadedTiles=calloc((size_t)r->cols*r->rows,ENGINE_TILE_LIGHTS);
+    if(!r->tiles||!r->uploadedTiles) goto fail;
     r->tileTexture=BufferTexture(r->cols*2,r->rows,r->tiles);
     if(!r->tileTexture.id) goto fail;
     r->width=w;r->height=h;
@@ -157,7 +184,9 @@ static void BinLights(EngineDeferred *r,Camera3D camera,const EnginePointLight *
         Vector3 p=Vector3Transform(lights[i].position,view);
         EngineBinViewLight(r->tiles,r->width,r->height,p.x,p.y,-p.z,lights[i].radius,focal,i+1);
     }
-    UpdateTexture(r->tileTexture,r->tiles);
+    size_t bytes=(size_t)r->cols*r->rows*ENGINE_TILE_LIGHTS;
+    if(EngineCommitTileGrid(&r->tiles,&r->uploadedTiles,bytes))
+        UpdateTexture(r->tileTexture,r->uploadedTiles);
 }
 void EngineDeferredEnd(EngineDeferred *r,Camera3D camera,const EnginePointLight *lights,int count)
 {
@@ -177,13 +206,13 @@ void EngineDeferredEnd(EngineDeferred *r,Camera3D camera,const EnginePointLight 
     Shader s=r->resolve;
     Vector2 size={(float)r->width,(float)r->height};
     BeginShaderMode(s);
-    SetShaderValueMatrix(s,GetShaderLocation(s,"inverseViewProjection"),r->inverseViewProjection);
-    SetShaderValue(s,GetShaderLocation(s,"bufferSize"),&size,SHADER_UNIFORM_VEC2);
-    SetShaderValueV(s,GetShaderLocation(s,"lightPositions[0]"),positions,SHADER_UNIFORM_VEC4,ENGINE_DEFERRED_LIGHTS);
-    SetShaderValueV(s,GetShaderLocation(s,"lightColors[0]"),colors,SHADER_UNIFORM_VEC4,ENGINE_DEFERRED_LIGHTS);
-    SetShaderValueTexture(s,GetShaderLocation(s,"normalBuffer"),r->normal);
-    SetShaderValueTexture(s,GetShaderLocation(s,"depthBuffer"),r->gbuffer.depth);
-    SetShaderValueTexture(s,GetShaderLocation(s,"tileBuffer"),r->tileTexture);
+    SetShaderValueMatrix(s,r->resolveLoc.inverseViewProjection,r->inverseViewProjection);
+    SetShaderValue(s,r->resolveLoc.bufferSize,&size,SHADER_UNIFORM_VEC2);
+    SetShaderValueV(s,r->resolveLoc.lightPositions,positions,SHADER_UNIFORM_VEC4,ENGINE_DEFERRED_LIGHTS);
+    SetShaderValueV(s,r->resolveLoc.lightColors,colors,SHADER_UNIFORM_VEC4,ENGINE_DEFERRED_LIGHTS);
+    SetShaderValueTexture(s,r->resolveLoc.normalBuffer,r->normal);
+    SetShaderValueTexture(s,r->resolveLoc.depthBuffer,r->gbuffer.depth);
+    SetShaderValueTexture(s,r->resolveLoc.tileBuffer,r->tileTexture);
     rlEnableDepthTest();rlEnableDepthMask();
     DrawTexturePro(r->gbuffer.texture,(Rectangle){0,0,(float)r->width,-(float)r->height},
                    (Rectangle){0,0,(float)GetScreenWidth(),(float)GetScreenHeight()},(Vector2){0},0,WHITE);
@@ -271,8 +300,10 @@ static bool PrepareMobile(EngineDeferred *r,int w,int h)
     if(r->mobile&&r->width==w&&r->height==h&&r->gbuffer.id&&r->mobileNormal.id)return true;
     ReleaseBuffers(r);
     r->mobile=true;
-    if(!r->resolve.id)r->resolve=LoadShaderFromMemory(mobileVertex,mobileFragment);
+    bool newResolve=!r->resolve.id;
+    if(newResolve)r->resolve=LoadShaderFromMemory(mobileVertex,mobileFragment);
     if(!IsShaderValid(r->resolve)||r->resolve.id==rlGetShaderIdDefault())goto fail;
+    if(newResolve)CacheResolveLocations(r);
     r->gbuffer=EngineLoadRenderTarget(w,h);
     r->mobileNormal=EngineLoadRenderTarget(w,h);
     if(!IsRenderTextureValid(r->gbuffer)||!IsRenderTextureValid(r->mobileNormal))goto fail;
@@ -280,7 +311,8 @@ static bool PrepareMobile(EngineDeferred *r,int w,int h)
     SetTextureFilter(r->mobileNormal.texture,TEXTURE_FILTER_POINT);
     r->cols=(w+15)/16;r->rows=(h+15)/16;
     r->tiles=calloc((size_t)r->cols*r->rows,ENGINE_TILE_LIGHTS);
-    if(!r->tiles)goto fail;
+    r->uploadedTiles=calloc((size_t)r->cols*r->rows,ENGINE_TILE_LIGHTS);
+    if(!r->tiles||!r->uploadedTiles)goto fail;
     r->tileTexture=BufferTexture(r->cols*2,r->rows,r->tiles);
     if(!r->tileTexture.id)goto fail;
     SetTextureFilter(r->tileTexture,TEXTURE_FILTER_POINT);
@@ -330,18 +362,18 @@ static void MobileResolve(EngineDeferred *r,Camera3D camera,const EnginePointLig
     Vector2 rayScale={tangent*size.x/size.y,tangent};
     Shader s=r->resolve;
     BeginShaderMode(s);
-    SetShaderValue(s,GetShaderLocation(s,"bufferSize"),&size,SHADER_UNIFORM_VEC2);
-    SetShaderValue(s,GetShaderLocation(s,"tileSize"),&tileSize,SHADER_UNIFORM_VEC2);
-    SetShaderValue(s,GetShaderLocation(s,"cameraPosition"),&camera.position,SHADER_UNIFORM_VEC3);
-    SetShaderValue(s,GetShaderLocation(s,"cameraForward"),&forward,SHADER_UNIFORM_VEC3);
-    SetShaderValue(s,GetShaderLocation(s,"cameraRight"),&right,SHADER_UNIFORM_VEC3);
-    SetShaderValue(s,GetShaderLocation(s,"cameraUp"),&up,SHADER_UNIFORM_VEC3);
-    SetShaderValue(s,GetShaderLocation(s,"rayScale"),&rayScale,SHADER_UNIFORM_VEC2);
-    SetShaderValue(s,GetShaderLocation(s,"farPlane"),&farPlane,SHADER_UNIFORM_FLOAT);
-    SetShaderValueV(s,GetShaderLocation(s,"lightPositions[0]"),positions,SHADER_UNIFORM_VEC4,MOBILE_DEFERRED_LIGHTS);
-    SetShaderValueV(s,GetShaderLocation(s,"lightColors[0]"),colors,SHADER_UNIFORM_VEC4,MOBILE_DEFERRED_LIGHTS);
-    SetShaderValueTexture(s,GetShaderLocation(s,"normalBuffer"),r->mobileNormal.texture);
-    SetShaderValueTexture(s,GetShaderLocation(s,"tileBuffer"),r->tileTexture);
+    SetShaderValue(s,r->resolveLoc.bufferSize,&size,SHADER_UNIFORM_VEC2);
+    SetShaderValue(s,r->resolveLoc.tileSize,&tileSize,SHADER_UNIFORM_VEC2);
+    SetShaderValue(s,r->resolveLoc.cameraPosition,&camera.position,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,r->resolveLoc.cameraForward,&forward,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,r->resolveLoc.cameraRight,&right,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,r->resolveLoc.cameraUp,&up,SHADER_UNIFORM_VEC3);
+    SetShaderValue(s,r->resolveLoc.rayScale,&rayScale,SHADER_UNIFORM_VEC2);
+    SetShaderValue(s,r->resolveLoc.farPlane,&farPlane,SHADER_UNIFORM_FLOAT);
+    SetShaderValueV(s,r->resolveLoc.lightPositions,positions,SHADER_UNIFORM_VEC4,MOBILE_DEFERRED_LIGHTS);
+    SetShaderValueV(s,r->resolveLoc.lightColors,colors,SHADER_UNIFORM_VEC4,MOBILE_DEFERRED_LIGHTS);
+    SetShaderValueTexture(s,r->resolveLoc.normalBuffer,r->mobileNormal.texture);
+    SetShaderValueTexture(s,r->resolveLoc.tileBuffer,r->tileTexture);
     rlDisableDepthTest();
     DrawTexturePro(r->gbuffer.texture,(Rectangle){0,0,size.x,-size.y},
                    (Rectangle){0,0,(float)GetScreenWidth(),(float)GetScreenHeight()},(Vector2){0},0,WHITE);
