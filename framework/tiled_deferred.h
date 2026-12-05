@@ -7,7 +7,12 @@ typedef struct EngineDeferred {
     RenderTexture2D gbuffer, mobileNormal;
     Texture2D normal, tileTexture;
     Shader resolve;
-    unsigned char *tiles;
+    unsigned char *tiles, *uploadedTiles;
+    struct {
+        int inverseViewProjection, bufferSize, lightPositions, lightColors;
+        int normalBuffer, depthBuffer, tileBuffer, tileSize;
+        int cameraPosition, cameraForward, cameraRight, cameraUp, rayScale, farPlane;
+    } resolveLoc;
     int width,height,cols,rows;
     Matrix inverseViewProjection;
     bool failed,active,mobile;

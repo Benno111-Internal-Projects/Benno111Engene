@@ -2,8 +2,19 @@
 #define BENNO_TILED_LIGHT_GRID_H
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 #define ENGINE_GRID_TILE 16
 #define ENGINE_GRID_CAPACITY 8
+// The uploaded grid starts at zero, matching the initial GPU texture. Swap
+// buffers only when the tile IDs change; the caller uploads the new snapshot.
+static inline int EngineCommitTileGrid(unsigned char **current, unsigned char **uploaded, size_t bytes)
+{
+    if(memcmp(*current,*uploaded,bytes)==0)return 0;
+    unsigned char *old=*uploaded;
+    *uploaded=*current;
+    *current=old;
+    return 1;
+}
 static inline void EngineBinViewLight(unsigned char *tiles,int width,int height,float px,float py,float depth,float radius,float focal,int id)
 {
     if(!tiles||width<=0||height<=0||id<1||id>32||!(radius>0)||depth+radius<=0)return;

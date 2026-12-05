@@ -15,5 +15,16 @@ int main(void) {
     unsigned char odd[3*2*8]={0};
     EngineBinViewLight(odd,33,17,0,0,.5f,1,1,32);
     for(int i=0;i<6;i++)assert(odd[i*8]==32);
+    // Initial empty grid, stable frame, changed light IDs, and removal.
+    unsigned char a[16]={0},b[16]={0},*current=a,*uploaded=b;
+    assert(!EngineCommitTileGrid(&current,&uploaded,sizeof(a)));
+    current[0]=1;
+    assert(EngineCommitTileGrid(&current,&uploaded,sizeof(a)));
+    assert(uploaded==a && uploaded[0]==1 && current==b);
+    current[0]=1;
+    assert(!EngineCommitTileGrid(&current,&uploaded,sizeof(a)));
+    memset(current,0,sizeof(a));
+    assert(EngineCommitTileGrid(&current,&uploaded,sizeof(a)));
+    assert(uploaded==b && uploaded[0]==0);
     return 0;
 }
