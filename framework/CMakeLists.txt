@@ -33,9 +33,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     FetchContent_MakeAvailable(SDL2)
 endif()
 
-if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    find_package(raylib 5.5 QUIET)
-endif()
+# Always use the audited, pinned source so the security backport applies.
+# An arbitrary installed raylib 5.5 may lack the fixes.
 if(NOT TARGET raylib)
     include(FetchContent)
     set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -46,7 +45,10 @@ if(NOT TARGET raylib)
         URL https://codeload.github.com/raysan5/raylib/tar.gz/refs/tags/5.5
         URL_HASH SHA256=aea98ecf5bc5c5e0b789a76de0083a21a70457050ea4cc2aec7566935f5e258e)
     FetchContent_MakeAvailable(raylib)
+else()
+    message(FATAL_ERROR "Use the framework's pinned raylib source; external targets cannot be verified for the font security backport")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/raylib_font_security.cmake")
 
 if(ANDROID)
     include("${CMAKE_CURRENT_LIST_DIR}/android_raylib_viewport.cmake")
