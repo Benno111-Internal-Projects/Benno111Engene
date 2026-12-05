@@ -265,33 +265,19 @@ Vector3 GetPlayerEye(const PlayerController *player)
     return Vector3Add(player->feet, (Vector3){ 0, player->eyeHeight, 0 });
 }
 
-static float GroundHeight(const PlayerWorld *world, float x, float z)
-{
-    return world->groundHeight ? world->groundHeight(world->ground, x, z) : 0;
-}
-
-static Vector3 GroundNormal(const PlayerWorld *world, Vector2 point)
-{
-    if (world->groundNormal) return world->groundNormal(world->ground, point.x, point.y);
-    const float sample = 0.05f;
-    float dx = GroundHeight(world, point.x + sample, point.y) - GroundHeight(world, point.x - sample, point.y);
-    float dz = GroundHeight(world, point.x, point.y + sample) - GroundHeight(world, point.x, point.y - sample);
-    return Vector3Normalize((Vector3){-dx, 2 * sample, -dz});
-}
-
 static Vector2 UphillDirection(const PlayerController *player, const PlayerWorld *world, Vector2 movement)
 {
     if (world->disableSliding || (!player->grounded && !player->sliding)) return Vector2Zero();
     Vector2 feet = {player->feet.x, player->feet.z};
-    if (fabsf(player->feet.y - GroundHeight(world, feet.x, feet.y)) > 0.04f) return Vector2Zero();
+    if (fabsf(player->feet.y - FloorAt(world, player->feet)) > 0.04f) return Vector2Zero();
 
-    Vector3 normal = GroundNormal(world, feet);
-    if (normal.y >= 0.70710678f)
+    Vector3 normal = GroundNormalAt(world, player->feet);
+    if (normal.y >= minWalkableNormalY)
     {
         Vector2 ahead = Vector2Add(feet, Vector2Scale(Vector2Normalize(movement), 0.16f));
-        normal = GroundNormal(world, ahead);
+        normal = GroundNormalAt(world, (Vector3){ahead.x, 0, ahead.y});
     }
-    if (normal.y < 0.42261826f || normal.y >= 0.70710678f) return Vector2Zero();
+    if (normal.y < minClimbableNormalY || normal.y >= minWalkableNormalY) return Vector2Zero();
     return Vector2Normalize((Vector2){-normal.x, -normal.z});
 }
 
