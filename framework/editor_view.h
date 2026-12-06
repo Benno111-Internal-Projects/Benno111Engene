@@ -3,10 +3,11 @@
 #include "raylib.h"
 #include "input.h"
 
-// A render pass restores the native drawable on iOS, including its Retina viewport.
+// A render pass restores the native framebuffer, viewport and 2D matrices on every platform.
 // Use paired Begin/End calls on the render thread; do not nest texture passes.
 typedef struct EngineRenderPass {
     int framebuffer, viewport[4], width, height;
+    Matrix projection, modelview;
 } EngineRenderPass;
 RenderTexture2D EngineLoadRenderTarget(int width, int height);
 void EngineUnloadRenderTarget(RenderTexture2D *target);

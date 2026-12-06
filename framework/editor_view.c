@@ -5,6 +5,16 @@
 #include <OpenGLES/ES2/gl.h>
 #elif defined(RENDER_FRAMEWORK_MOBILE)
 #include <GLES2/gl2.h>
+#elif defined(__APPLE__)
+#include <OpenGL/gl.h>
+#else
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOGDI
+#define NOUSER
+#include <windows.h>
+#endif
+#include <GL/gl.h>
 #endif
 
 static EngineRenderPass SaveDrawable(void)
@@ -13,27 +23,38 @@ static EngineRenderPass SaveDrawable(void)
     rlDrawRenderBatchActive();
 #if defined(RENDER_FRAMEWORK_MOBILE)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &state.framebuffer);
-    glGetIntegerv(GL_VIEWPORT, state.viewport);
+#else
+    state.framebuffer = (int)rlGetActiveFramebuffer();
 #endif
+    glGetIntegerv(GL_VIEWPORT, state.viewport);
+    state.projection = rlGetMatrixProjection();
+    state.modelview = rlGetMatrixModelview();
     state.width = rlGetFramebufferWidth();
     state.height = rlGetFramebufferHeight();
     return state;
 }
 static void RestoreDrawable(EngineRenderPass state)
 {
-#if defined(RENDER_FRAMEWORK_MOBILE)
     rlEnableFramebuffer((unsigned int)state.framebuffer);
     rlViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);
-#endif
     rlSetFramebufferWidth(state.width);
     rlSetFramebufferHeight(state.height);
+    rlSetMatrixProjection(state.projection);
+    rlSetMatrixModelview(state.modelview);
 }
 RenderTexture2D EngineLoadRenderTarget(int width, int height)
 {
     EngineRenderPass state = SaveDrawable();
-    RenderTexture2D target = LoadRenderTexture(width,height);
+    RenderTexture2D target = {0};
+    if (width > 0 && height > 0) {
+        target = LoadRenderTexture(width,height);
+        if (!IsRenderTextureValid(target) || !rlFramebufferComplete(target.id)) {
+            if (target.id) UnloadRenderTexture(target);
+            target = (RenderTexture2D){0};
+        }
+        if (target.texture.id) SetTextureFilter(target.texture,TEXTURE_FILTER_BILINEAR);
+    }
     RestoreDrawable(state);
-    if (target.texture.id) SetTextureFilter(target.texture,TEXTURE_FILTER_BILINEAR);
     return target;
 }
 void EngineUnloadRenderTarget(RenderTexture2D *target)
