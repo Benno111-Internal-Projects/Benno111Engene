@@ -20,6 +20,10 @@ static const char *resolveFragment =
 "uniform sampler2D tileBuffer;\n"
 "uniform mat4 inverseViewProjection;\n"
 "uniform vec2 bufferSize;\n"
+"uniform int globalEnabled;\n"
+"uniform vec3 globalDirection;\n"
+"uniform vec3 globalAmbient;\n"
+"uniform vec3 globalDirect;\n"
 "uniform vec4 lightPositions[32];\n"
 "uniform vec4 lightColors[32];\n"
 "out vec4 finalColor;\n"
@@ -33,8 +37,8 @@ static const char *resolveFragment =
 "    vec2 ndc=(gl_FragCoord.xy/bufferSize)*2.0-1.0;\n"
 "    vec4 w=inverseViewProjection*vec4(ndc,depth*2.0-1.0,1.0);\n"
 "    vec3 pos=w.xyz/w.w;\n"
-"    float sun=max(dot(n,normalize(vec3(.5,1.0,.6))),0.0);\n"
-"    vec3 lit=a.rgb*(normalData.a<0.75?(.75+.25*sun):(.35+.65*sun));\n"
+"    float sun=max(dot(n,globalEnabled!=0?globalDirection:normalize(vec3(.5,1.0,.6))),0.0);\n"
+"    vec3 lit=a.rgb*(globalEnabled!=0?globalAmbient+globalDirect*sun:vec3(normalData.a<0.75?(.75+.25*sun):(.35+.65*sun)));\n"
 "    ivec2 tile=pixel/16;\n"
 "    for(int group=0;group<2;++group){\n"
 "        ivec4 ids=ivec4(texelFetch(tileBuffer,ivec2(tile.x*2+group,tile.y),0)*255.0+0.5);\n"
@@ -68,7 +72,7 @@ bool EngineDeferredSupported(void)
         glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER,GL_HIGH_FLOAT,range,&precision);
         glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS,&uniforms);
         glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);
-        return precision>=16 && uniforms>=32 && units>=3;
+        return precision>=16 && uniforms>=36 && units>=3;
     }
 #endif
     return false;
@@ -113,6 +117,10 @@ static Texture2D BufferTexture(int w,int h,const void *data)
 static void CacheResolveLocations(EngineDeferred *r)
 {
     r->resolveLoc.bufferSize=GetShaderLocation(r->resolve,"bufferSize");
+    r->resolveLoc.globalEnabled=GetShaderLocation(r->resolve,"globalEnabled");
+    r->resolveLoc.globalDirection=GetShaderLocation(r->resolve,"globalDirection");
+    r->resolveLoc.globalAmbient=GetShaderLocation(r->resolve,"globalAmbient");
+    r->resolveLoc.globalDirect=GetShaderLocation(r->resolve,"globalDirect");
     r->resolveLoc.lightPositions=GetShaderLocation(r->resolve,"lightPositions[0]");
     r->resolveLoc.lightColors=GetShaderLocation(r->resolve,"lightColors[0]");
     r->resolveLoc.normalBuffer=GetShaderLocation(r->resolve,"normalBuffer");
@@ -128,6 +136,17 @@ static void CacheResolveLocations(EngineDeferred *r)
     }else{
         r->resolveLoc.inverseViewProjection=GetShaderLocation(r->resolve,"inverseViewProjection");
         r->resolveLoc.depthBuffer=GetShaderLocation(r->resolve,"depthBuffer");
+    }
+}
+static void UploadGlobalLight(EngineDeferred *r)
+{
+    int enabled=r->globalLight.enabled?1:0;
+    SetShaderValue(r->resolve,r->resolveLoc.globalEnabled,&enabled,SHADER_UNIFORM_INT);
+    if(enabled){
+        Vector3 direction=Vector3Normalize(r->globalLight.direction);
+        SetShaderValue(r->resolve,r->resolveLoc.globalDirection,&direction,SHADER_UNIFORM_VEC3);
+        SetShaderValue(r->resolve,r->resolveLoc.globalAmbient,&r->globalLight.ambient,SHADER_UNIFORM_VEC3);
+        SetShaderValue(r->resolve,r->resolveLoc.globalDirect,&r->globalLight.direct,SHADER_UNIFORM_VEC3);
     }
 }
 static bool Prepare(EngineDeferred *r,int w,int h)
@@ -206,6 +225,7 @@ void EngineDeferredEnd(EngineDeferred *r,Camera3D camera,const EnginePointLight 
     Shader s=r->resolve;
     Vector2 size={(float)r->width,(float)r->height};
     BeginShaderMode(s);
+    UploadGlobalLight(r);
     SetShaderValueMatrix(s,r->resolveLoc.inverseViewProjection,r->inverseViewProjection);
     SetShaderValue(s,r->resolveLoc.bufferSize,&size,SHADER_UNIFORM_VEC2);
     SetShaderValueV(s,r->resolveLoc.lightPositions,positions,SHADER_UNIFORM_VEC4,ENGINE_DEFERRED_LIGHTS);
@@ -250,6 +270,10 @@ static const char *mobileFragment =
 "uniform sampler2D normalBuffer;\n"
 "uniform sampler2D tileBuffer;\n"
 "uniform vec2 bufferSize;\n"
+"uniform int globalEnabled;\n"
+"uniform vec3 globalDirection;\n"
+"uniform vec3 globalAmbient;\n"
+"uniform vec3 globalDirect;\n"
 "uniform vec2 tileSize;\n"
 "uniform vec3 cameraPosition;\n"
 "uniform vec3 cameraForward;\n"
@@ -276,8 +300,8 @@ static const char *mobileFragment =
 "    float depth=(bytes.x*256.0+bytes.y)*farPlane/65535.0;\n"
 "    vec2 ndc=uv*2.0-1.0;\n"
 "    vec3 pos=cameraPosition+depth*(cameraForward+cameraRight*ndc.x*rayScale.x+cameraUp*ndc.y*rayScale.y);\n"
-"    float sun=max(dot(n,normalize(vec3(.5,1.0,.6))),0.0);\n"
-"    vec3 lit=a.rgb*(vec3(.58,.65,.73)+sun*vec3(.24,.20,.15));\n"
+"    float sun=max(dot(n,globalEnabled!=0?globalDirection:normalize(vec3(.5,1.0,.6))),0.0);\n"
+"    vec3 lit=a.rgb*(globalEnabled!=0?globalAmbient+globalDirect*sun:vec3(.58,.65,.73)+sun*vec3(.24,.20,.15));\n"
 "    vec2 tile=floor(pixel/16.0);\n"
 "    vec4 ids0=floor(texture2D(tileBuffer,(vec2(tile.x*2.0,tile.y)+0.5)/tileSize)*255.0+0.5);\n"
 "    vec4 ids1=floor(texture2D(tileBuffer,(vec2(tile.x*2.0+1.0,tile.y)+0.5)/tileSize)*255.0+0.5);\n"
@@ -362,6 +386,7 @@ static void MobileResolve(EngineDeferred *r,Camera3D camera,const EnginePointLig
     Vector2 rayScale={tangent*size.x/size.y,tangent};
     Shader s=r->resolve;
     BeginShaderMode(s);
+    UploadGlobalLight(r);
     SetShaderValue(s,r->resolveLoc.bufferSize,&size,SHADER_UNIFORM_VEC2);
     SetShaderValue(s,r->resolveLoc.tileSize,&tileSize,SHADER_UNIFORM_VEC2);
     SetShaderValue(s,r->resolveLoc.cameraPosition,&camera.position,SHADER_UNIFORM_VEC3);
