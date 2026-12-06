@@ -3,13 +3,17 @@
 #include "raylib.h"
 enum { ENGINE_TILE_SIZE=16, ENGINE_TILE_LIGHTS=8, ENGINE_DEFERRED_LIGHTS=32 };
 typedef struct EnginePointLight { Vector3 position; float radius; Vector3 color; float intensity; } EnginePointLight;
+// Optional per-scene global lighting. Zero enabled preserves legacy behavior.
+typedef struct EngineGlobalLight { bool enabled; Vector3 direction, ambient, direct; } EngineGlobalLight;
 typedef struct EngineDeferred {
+    EngineGlobalLight globalLight;
     RenderTexture2D gbuffer, mobileNormal;
     Texture2D normal, tileTexture;
     Shader resolve;
     unsigned char *tiles, *uploadedTiles;
     struct {
         int inverseViewProjection, bufferSize, lightPositions, lightColors;
+        int globalEnabled, globalDirection, globalAmbient, globalDirect;
         int normalBuffer, depthBuffer, tileBuffer, tileSize;
         int cameraPosition, cameraForward, cameraRight, cameraUp, rayScale, farPlane;
     } resolveLoc;
