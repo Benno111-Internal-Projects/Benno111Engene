@@ -114,10 +114,11 @@ Ray EnginePreviewRay(RenderTexture2D target, Rectangle viewport, Vector2 pointer
 {
     int w=target.texture.width,h=target.texture.height;
     Vector2 pixel={(pointer.x-viewport.x)*w/viewport.width,(pointer.y-viewport.y)*h/viewport.height};
-    double near=rlGetCullDistanceNear(),far=rlGetCullDistanceFar();
+    // Windows headers reserve near/far as legacy macros.
+    double previousNear=rlGetCullDistanceNear(),previousFar=rlGetCullDistanceFar();
     if (nearPlane>0 && farPlane>nearPlane) rlSetClipPlanes(nearPlane,farPlane);
     Ray ray=GetScreenToWorldRayEx(pixel,camera,w,h);
-    rlSetClipPlanes(near,far);
+    rlSetClipPlanes(previousNear,previousFar);
     return ray;
 }
 Rectangle EngineEditorToolBounds(Rectangle map, Vector2 inset, int screenWidth, int screenHeight, int tool, int count, bool touch)
