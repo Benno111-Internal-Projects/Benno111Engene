@@ -86,7 +86,7 @@ endif()
 add_library(render-framework ${engine_library_type}
     render.c tiled_deferred.c editor_view.c model_assets.c camera.c physics.c input.c ui.c dynamic_buffer.c
     scene.c lod.c occlusion.c game_logic.c audio.c scene_music.c window.c prefab.c terrain.c player.c
-    game_window.c gamepad_input.c music_worker.c)
+    game_window.c gamepad_input.c music_worker.c render_pipeline.c render_workers.c)
 target_include_directories(render-framework PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 if(MSVC)
     target_compile_features(render-framework PUBLIC c_std_11)
@@ -154,4 +154,12 @@ if(BENNO111_BUILD_EDITOR_RENDER_TESTS AND NOT CMAKE_CROSSCOMPILING)
     add_executable(engine-editor-render-test "${CMAKE_CURRENT_LIST_DIR}/../tests/editor_render_test.c")
     target_link_libraries(engine-editor-render-test PRIVATE render-framework)
     set_target_properties(engine-editor-render-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+endif()
+
+option(BENNO111_BUILD_RENDER_PIPELINE_TESTS "Build host render pipeline tests" OFF)
+if(BENNO111_BUILD_RENDER_PIPELINE_TESTS AND NOT CMAKE_CROSSCOMPILING)
+    enable_testing()
+    add_executable(engine-render-pipeline-test "../tests/render_pipeline_test.c")
+    target_link_libraries(engine-render-pipeline-test PRIVATE render-framework)
+    add_test(NAME engine-render-pipeline COMMAND engine-render-pipeline-test)
 endif()
