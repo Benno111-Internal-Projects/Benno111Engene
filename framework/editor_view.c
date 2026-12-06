@@ -13,6 +13,9 @@
 #define NOGDI
 #define NOUSER
 #include <windows.h>
+#ifndef WINGDIAPI
+#define WINGDIAPI DECLSPEC_IMPORT
+#endif
 #endif
 #include <GL/gl.h>
 #endif
