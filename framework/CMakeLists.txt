@@ -153,6 +153,9 @@ option(BENNO111_BUILD_EDITOR_RENDER_TESTS "Build host editor rendering regressio
 if(BENNO111_BUILD_EDITOR_RENDER_TESTS AND NOT CMAKE_CROSSCOMPILING)
     add_executable(engine-editor-render-test "${CMAKE_CURRENT_LIST_DIR}/../tests/editor_render_test.c")
     target_link_libraries(engine-editor-render-test PRIVATE render-framework)
+    if(NOT WIN32)
+        target_link_libraries(engine-editor-render-test PRIVATE OpenGL::GL)
+    endif()
     set_target_properties(engine-editor-render-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 endif()
 

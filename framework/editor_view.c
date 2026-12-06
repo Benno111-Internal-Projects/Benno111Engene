@@ -6,7 +6,7 @@
 #elif defined(RENDER_FRAMEWORK_MOBILE)
 #include <GLES2/gl2.h>
 #elif defined(__APPLE__)
-#include <OpenGL/gl.h>
+#include <OpenGL/gl3.h>
 #else
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -16,6 +16,9 @@
 #ifndef WINGDIAPI
 #define WINGDIAPI DECLSPEC_IMPORT
 #endif
+#endif
+#if !defined(_WIN32)
+#define GL_GLEXT_PROTOTYPES
 #endif
 #include <GL/gl.h>
 #endif
@@ -29,6 +32,10 @@ static EngineRenderPass SaveDrawable(void)
 #else
     state.framebuffer = (int)rlGetActiveFramebuffer();
 #endif
+#if !defined(_WIN32)
+    // SDL/UIKit presents the currently bound color renderbuffer.
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &state.renderbuffer);
+#endif
     glGetIntegerv(GL_VIEWPORT, state.viewport);
     state.projection = rlGetMatrixProjection();
     state.modelview = rlGetMatrixModelview();
@@ -39,6 +46,9 @@ static EngineRenderPass SaveDrawable(void)
 static void RestoreDrawable(EngineRenderPass state)
 {
     rlEnableFramebuffer((unsigned int)state.framebuffer);
+#if !defined(_WIN32)
+    glBindRenderbuffer(GL_RENDERBUFFER, (unsigned int)state.renderbuffer);
+#endif
     rlViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);
     rlSetFramebufferWidth(state.width);
     rlSetFramebufferHeight(state.height);

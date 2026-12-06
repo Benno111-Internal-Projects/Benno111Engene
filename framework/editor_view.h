@@ -3,10 +3,11 @@
 #include "raylib.h"
 #include "input.h"
 
-// A render pass restores the native framebuffer, viewport and 2D matrices on every platform.
+// A render pass restores the native framebuffer, viewport and 2D matrices.
+// Preserve the drawable renderbuffer on GL platforms that expose the binding API.
 // Use paired Begin/End calls on the render thread; do not nest texture passes.
 typedef struct EngineRenderPass {
-    int framebuffer, viewport[4], width, height;
+    int framebuffer, viewport[4], width, height, renderbuffer;
     Matrix projection, modelview;
 } EngineRenderPass;
 RenderTexture2D EngineLoadRenderTarget(int width, int height);
