@@ -162,11 +162,102 @@ unsigned int EngineDrawIndexedRanges(const EngineMeshRange *draws, int count, Ma
     return triangles;
 }
 
+// Clip in homogeneous coordinates before expanding a line to a pixel-width quad.
+static Vector4 WireTransform(Vector4 p,Matrix m)
+{
+    return (Vector4){m.m0*p.x+m.m4*p.y+m.m8*p.z+m.m12*p.w,
+                     m.m1*p.x+m.m5*p.y+m.m9*p.z+m.m13*p.w,
+                     m.m2*p.x+m.m6*p.y+m.m10*p.z+m.m14*p.w,
+                     m.m3*p.x+m.m7*p.y+m.m11*p.z+m.m15*p.w};
+}
+static Vector4 WireLerp(Vector4 a,Vector4 b,float t)
+{
+    return (Vector4){a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,a.w+(b.w-a.w)*t};
+}
+bool EngineBuildWireQuad(Matrix mvp,Matrix inverse,int width,int height,Vector3 start,Vector3 end,float pixels,Vector3 quad[4])
+{
+    if(width<=0||height<=0||pixels<=0||!quad)return false;
+    Vector4 a=WireTransform((Vector4){start.x,start.y,start.z,1},mvp);
+    Vector4 b=WireTransform((Vector4){end.x,end.y,end.z,1},mvp);
+    const float fa[]={a.w+a.x,a.w-a.x,a.w+a.y,a.w-a.y,a.w+a.z,a.w-a.z,a.w-.00001f};
+    const float fb[]={b.w+b.x,b.w-b.x,b.w+b.y,b.w-b.y,b.w+b.z,b.w-b.z,b.w-.00001f};
+    float lo=0,hi=1;
+    for(int i=0;i<7;++i){
+        if(fa[i]<0&&fb[i]<0)return false;
+        if(fa[i]<0)lo=fmaxf(lo,fa[i]/(fa[i]-fb[i]));
+        else if(fb[i]<0)hi=fminf(hi,fa[i]/(fa[i]-fb[i]));
+    }
+    if(lo>=hi)return false;
+    Vector4 ca=WireLerp(a,b,lo),cb=WireLerp(a,b,hi);
+    if(ca.w<=0||cb.w<=0)return false;
+    float dx=(cb.x/cb.w-ca.x/ca.w)*width;
+    float dy=(cb.y/cb.w-ca.y/ca.w)*height;
+    float length=sqrtf(dx*dx+dy*dy);
+    if(!(length>.00001f))return false;
+    float nx=-dy/length*pixels/width,ny=dx/length*pixels/height;
+    Vector4 points[]={ca,cb,cb,ca};
+    for(int i=0;i<4;++i){
+        float sign=i<2?-1.0f:1.0f;
+        points[i].x+=sign*nx*points[i].w;
+        points[i].y+=sign*ny*points[i].w;
+        Vector4 p=WireTransform(points[i],inverse);
+        if(fabsf(p.w)<.000001f)return false;
+        quad[i]=(Vector3){p.x/p.w,p.y/p.w,p.z/p.w};
+        if(!isfinite(quad[i].x)||!isfinite(quad[i].y)||!isfinite(quad[i].z))return false;
+    }
+    return true;
+}
+
+#if defined(RENDER_FRAMEWORK_MOBILE)
+static Matrix wireMvp,wireInverse;
+static int wireWidth,wireHeight;
+#endif
 void EngineBeginWireLines(void)
 {
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    wireMvp=MatrixMultiply(MatrixMultiply(rlGetMatrixTransform(),rlGetMatrixModelview()),rlGetMatrixProjection());
+    wireInverse=MatrixInvert(wireMvp);
+    wireWidth=rlGetFramebufferWidth();
+    wireHeight=rlGetFramebufferHeight();
+    rlBegin(RL_TRIANGLES);
+#else
     rlBegin(RL_LINES);
+#endif
     // Zero does not select the default texture on programmable backends.
     rlSetTexture(rlGetTextureIdDefault());
+    rlTexCoord2f(0,0);
+}
+
+void EngineWireSegment(Vector3 a,Vector3 b,Color color)
+{
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    Vector3 quad[4];
+    if(!EngineBuildWireQuad(wireMvp,wireInverse,wireWidth,wireHeight,a,b,1.5f,quad))return;
+    static const int indices[]={0,1,2,0,2,3};
+    rlCheckRenderBatchLimit(6);
+    rlBegin(RL_TRIANGLES);
+    rlSetTexture(rlGetTextureIdDefault());
+    rlColor4ub(color.r,color.g,color.b,color.a);
+    rlTexCoord2f(0,0);
+    for(int i=0;i<6;++i){
+        Vector3 p=quad[indices[i]];
+        rlVertex3f(p.x,p.y,p.z);
+    }
+#else
+    rlCheckRenderBatchLimit(2);
+    rlBegin(RL_LINES);
+    rlSetTexture(rlGetTextureIdDefault());
+    rlColor4ub(color.r,color.g,color.b,color.a);
+    rlTexCoord2f(0,0);
+    rlVertex3f(a.x,a.y,a.z);
+    rlVertex3f(b.x,b.y,b.z);
+#endif
+}
+void EngineDrawWireLine(Vector3 a,Vector3 b,Color color)
+{
+    EngineBeginWireLines();
+    EngineWireSegment(a,b,color);
+    rlEnd();
 }
 
 void EngineDrawMeshEdges(Mesh mesh, Matrix transform,int maxTriangles)
@@ -174,12 +265,10 @@ void EngineDrawMeshEdges(Mesh mesh, Matrix transform,int maxTriangles)
     if (!mesh.vertices || mesh.triangleCount <= 0) return;
     // Explicit edges work on both desktop OpenGL and OpenGL ES.
     EngineBeginWireLines();
-    rlColor4ub(104, 222, 255, 255);
     // Bound CPU line construction for densely tessellated meshes on mobile.
     int stride = maxTriangles > 0 ? 1 + (mesh.triangleCount - 1) / maxTriangles : 1;
     for (int triangle = 0; triangle < mesh.triangleCount; triangle += stride)
     {
-        rlCheckRenderBatchLimit(6);
         Vector3 corners[3];
         for (int corner = 0; corner < 3; ++corner)
         {
@@ -191,8 +280,7 @@ void EngineDrawMeshEdges(Mesh mesh, Matrix transform,int maxTriangles)
         for (int edge = 0; edge < 3; ++edge)
         {
             Vector3 a = corners[edge], b = corners[(edge + 1) % 3];
-            rlVertex3f(a.x, a.y, a.z);
-            rlVertex3f(b.x, b.y, b.z);
+            EngineWireSegment(a,b,(Color){104,222,255,255});
         }
     }
     rlEnd();

@@ -23,6 +23,10 @@ int EngineCoalesceMeshRanges(EngineMeshRange *ranges,int count);
 // Render-thread only, indexed uploaded meshes, identity world transform.
 // Returns triangle count for external profiling. Texture count is 0..3.
 unsigned int EngineDrawIndexedRanges(const EngineMeshRange *draws,int count,Material material,int textureCount);
+bool EngineBuildWireQuad(Matrix mvp,Matrix inverse,int width,int height,Vector3 start,Vector3 end,float pixels,Vector3 quad[4]);
+// Begin a line batch, submit segments and finish with rlEnd().
 void EngineBeginWireLines(void);
+void EngineWireSegment(Vector3 a,Vector3 b,Color color);
+void EngineDrawWireLine(Vector3 a,Vector3 b,Color color);
 void EngineDrawMeshEdges(Mesh mesh,Matrix transform,int maxTriangles);
 #endif
