@@ -59,6 +59,14 @@ int main(void)
     if(!same(projection,rlGetMatrixProjection())||!same(modelview,rlGetMatrixModelview()))return 3;
     EnginePreviewPass pass;
     Camera3D cam={.position={0,0,5},.target={0,0,0},.up={0,1,0},.fovy=60,.projection=CAMERA_PERSPECTIVE};
+    // Seed a nearer surface, then leave depth writes disabled and the
+    // scissor restricted. The next preview must clear the *entire* target.
+    EngineBeginPreview(&pass,target,cam,BLACK,.1,100);
+    DrawTriangle3D((Vector3){-2,-2,3},(Vector3){2,-2,3},(Vector3){0,2,3},GREEN);
+    EngineEndPreview(&pass);
+    rlDisableDepthMask();
+    rlEnableScissorTest();
+    rlScissor(0,0,1,1);
     EngineBeginPreview(&pass,target,cam,BLUE,.1,100);
     DrawTriangle3D((Vector3){-2,-2,0},(Vector3){2,-2,0},(Vector3){0,2,0},RED);
     EngineEndPreview(&pass);
@@ -66,9 +74,13 @@ int main(void)
     if(!renderbufferMatches(drawable))return 12;
 #endif
     if(!same(projection,rlGetMatrixProjection())||!same(modelview,rlGetMatrixModelview()))return 4;
+    // The preview also restores the caller's mask and clipping state.
+    if(!pass.scissor||pass.depthWrite)return 15;
+    rlDisableScissorTest();
+    rlEnableDepthMask();
     Image image=LoadImageFromTexture(target.texture);
     if(!image.data)return 5;
-    int geometry=nearColor(GetImageColor(image,80,48),RED);
+    int geometry=nearColor(GetImageColor(image,80,48),RED)&&nearColor(GetImageColor(image,2,2),BLUE);
     UnloadImage(image);
     if(!geometry){fprintf(stderr,"3D preview triangle not rendered\n");return 6;}
     Rectangle viewport={20,20,160,96};

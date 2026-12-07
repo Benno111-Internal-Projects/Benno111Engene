@@ -29,6 +29,9 @@ Rectangle EngineEditorToolBounds(Rectangle map, Vector2 inset, int screenWidth, 
 typedef struct EnginePreviewPass {
     EngineRenderPass render;
     double nearPlane, farPlane;
+    int depthFunc,cullMode,frontFace;
+    unsigned char depthTest,depthWrite,cull,scissor,colorWrite[4];
+    float depthRange[2],clearDepth;
 } EnginePreviewPass;
 void EngineBeginPreview(EnginePreviewPass *pass, RenderTexture2D target, Camera3D camera, Color background, double nearPlane, double farPlane);
 void EngineEndPreview(const EnginePreviewPass *pass);

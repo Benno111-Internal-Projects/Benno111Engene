@@ -1,6 +1,7 @@
 #include "editor_view.h"
 #include "raymath.h"
 #include "rlgl.h"
+#include <string.h>
 #if defined(RENDER_FRAMEWORK_IOS)
 #include <OpenGLES/ES2/gl.h>
 #elif defined(RENDER_FRAMEWORK_MOBILE)
@@ -65,6 +66,27 @@ RenderTexture2D EngineLoadRenderTarget(int width, int height)
             if (target.id) UnloadRenderTexture(target);
             target = (RenderTexture2D){0};
         }
+#if defined(RENDER_FRAMEWORK_IOS)
+        // The GLES2 extension table can underreport depth precision. Prefer
+        // a real 24-bit depth attachment on Apple hardware when supported.
+        if (target.id && target.depth.id) {
+            glBindRenderbuffer(GL_RENDERBUFFER,target.depth.id);
+            GLint bits=0;
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_DEPTH_SIZE,&bits);
+            const char *extensions=(const char *)glGetString(GL_EXTENSIONS);
+            if(bits>0 && bits<24 && extensions && strstr(extensions,"GL_OES_depth24")){
+                glRenderbufferStorage(GL_RENDERBUFFER,0x81A6 /* GL_DEPTH_COMPONENT24_OES */,width,height);
+                if(!rlFramebufferComplete(target.id)){
+                    glBindRenderbuffer(GL_RENDERBUFFER,target.depth.id);
+                    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,width,height);
+                    if(!rlFramebufferComplete(target.id)){
+                        UnloadRenderTexture(target);
+                        target=(RenderTexture2D){0};
+                    }
+                }
+            }
+        }
+#endif
         if (target.texture.id) SetTextureFilter(target.texture,TEXTURE_FILTER_BILINEAR);
     }
     RestoreDrawable(state);
@@ -144,6 +166,33 @@ Rectangle EngineEditorToolBounds(Rectangle map, Vector2 inset, int screenWidth, 
 void EngineBeginPreview(EnginePreviewPass *pass, RenderTexture2D target, Camera3D camera, Color background, double nearPlane, double farPlane)
 {
     EngineBeginRenderTarget(&pass->render,target);
+    // Offscreen 3D previews must not inherit state from transparent water,
+    // menu composition, or a clipped UI. In particular glClear respects
+    // both the scissor and depth write masks.
+    pass->depthTest=glIsEnabled(GL_DEPTH_TEST);
+    pass->cull=glIsEnabled(GL_CULL_FACE);
+    pass->scissor=glIsEnabled(GL_SCISSOR_TEST);
+    glGetBooleanv(GL_DEPTH_WRITEMASK,&pass->depthWrite);
+    glGetBooleanv(GL_COLOR_WRITEMASK,pass->colorWrite);
+    glGetIntegerv(GL_DEPTH_FUNC,&pass->depthFunc);
+    glGetIntegerv(GL_CULL_FACE_MODE,&pass->cullMode);
+    glGetIntegerv(GL_FRONT_FACE,&pass->frontFace);
+    glGetFloatv(GL_DEPTH_RANGE,pass->depthRange);
+    glGetFloatv(GL_DEPTH_CLEAR_VALUE,&pass->clearDepth);
+    glDisable(GL_SCISSOR_TEST);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glDepthFunc(GL_LEQUAL);
+    glCullFace(GL_BACK);
+    glFrontFace(GL_CCW);
+    glEnable(GL_CULL_FACE);
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    glDepthRangef(0,1);
+    glClearDepthf(1);
+#else
+    glDepthRange(0,1);
+    glClearDepth(1);
+#endif
     ClearBackground(background);
     pass->nearPlane=rlGetCullDistanceNear();
     pass->farPlane=rlGetCullDistanceFar();
@@ -155,6 +204,21 @@ void EngineEndPreview(const EnginePreviewPass *pass)
     EndMode3D();
     rlSetClipPlanes(pass->nearPlane,pass->farPlane);
     EngineEndRenderTarget(&pass->render);
+    glDepthMask(pass->depthWrite);
+    glColorMask(pass->colorWrite[0],pass->colorWrite[1],pass->colorWrite[2],pass->colorWrite[3]);
+    glDepthFunc((unsigned int)pass->depthFunc);
+    glCullFace((unsigned int)pass->cullMode);
+    glFrontFace((unsigned int)pass->frontFace);
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    glDepthRangef(pass->depthRange[0],pass->depthRange[1]);
+    glClearDepthf(pass->clearDepth);
+#else
+    glDepthRange(pass->depthRange[0],pass->depthRange[1]);
+    glClearDepth(pass->clearDepth);
+#endif
+    if(pass->depthTest)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);
+    if(pass->cull)glEnable(GL_CULL_FACE);else glDisable(GL_CULL_FACE);
+    if(pass->scissor)glEnable(GL_SCISSOR_TEST);else glDisable(GL_SCISSOR_TEST);
 }
 void EngineDrawPreview(RenderTexture2D target, Rectangle viewport)
 {
