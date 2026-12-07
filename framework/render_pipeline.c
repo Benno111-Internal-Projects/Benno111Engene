@@ -286,3 +286,85 @@ void EngineDrawMeshEdges(Mesh mesh, Matrix transform,int maxTriangles)
     rlEnd();
 }
 
+
+void EngineDrawWireBox(BoundingBox box,Color color)
+{
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    Vector3 p[8];
+    for(int i=0;i<8;++i)p[i]=(Vector3){i&1?box.max.x:box.min.x,i&2?box.max.y:box.min.y,i&4?box.max.z:box.min.z};
+    EngineBeginWireLines();
+    for(int i=0;i<8;++i)for(int bit=1;bit<=4;bit*=2)if(!(i&bit))EngineWireSegment(p[i],p[i|bit],color);
+    rlEnd();
+#else
+    DrawBoundingBox(box,color);
+#endif
+}
+void EngineDrawWireCircle(Vector3 center,float radius,Vector3 axis,float angle,Color color)
+{
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    if(radius<=0)return;
+    Matrix rotation=MatrixRotate(axis,angle*DEG2RAD);
+    EngineBeginWireLines();
+    for(int i=0;i<36;++i){
+        float a=i*2*PI/36,b=(i+1)*2*PI/36;
+        Vector3 p=Vector3Transform((Vector3){cosf(a)*radius,sinf(a)*radius,0},rotation);
+        Vector3 q=Vector3Transform((Vector3){cosf(b)*radius,sinf(b)*radius,0},rotation);
+        EngineWireSegment(Vector3Add(center,p),Vector3Add(center,q),color);
+    }
+    rlEnd();
+#else
+    DrawCircle3D(center,radius,axis,angle,color);
+#endif
+}
+#if defined(RENDER_FRAMEWORK_MOBILE)
+static Vector3 WireSpherePoint(Vector3 c,float radius,float latitude,float longitude)
+{
+    float ring=cosf(latitude)*radius;
+    return Vector3Add(c,(Vector3){ring*cosf(longitude),radius*sinf(latitude),ring*sinf(longitude)});
+}
+#endif
+void EngineDrawWireSphere(Vector3 center,float radius,int rings,int slices,Color color)
+{
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    if(radius<=0)return;
+    if(rings<2)rings=2;
+    if(slices<3)slices=3;
+    EngineBeginWireLines();
+    for(int i=0;i<=rings;++i){
+        float lat=-PI*.5f+PI*i/rings;
+        for(int j=0;j<slices;++j){
+            float lon=2*PI*j/slices,next=2*PI*(j+1)/slices;
+            Vector3 p=WireSpherePoint(center,radius,lat,lon);
+            if(i>0&&i<rings)EngineWireSegment(p,WireSpherePoint(center,radius,lat,next),color);
+            if(i<rings)EngineWireSegment(p,WireSpherePoint(center,radius,lat+PI/rings,lon),color);
+        }
+    }
+    rlEnd();
+#else
+    DrawSphereWires(center,radius,rings,slices,color);
+#endif
+}
+void EngineDrawWireCylinder(Vector3 start,Vector3 end,float startRadius,float endRadius,int sides,Color color)
+{
+#if defined(RENDER_FRAMEWORK_MOBILE)
+    Vector3 direction=Vector3Subtract(end,start);
+    if(Vector3LengthSqr(direction)<.000001f)return;
+    if(sides<3)sides=3;
+    direction=Vector3Normalize(direction);
+    Vector3 ref=fabsf(direction.y)<.9f?(Vector3){0,1,0}:(Vector3){1,0,0};
+    Vector3 u=Vector3Normalize(Vector3CrossProduct(direction,ref)),v=Vector3CrossProduct(direction,u);
+    EngineBeginWireLines();
+    for(int i=0;i<sides;++i){
+        float a=2*PI*i/sides,b=2*PI*(i+1)/sides;
+        Vector3 r=Vector3Add(Vector3Scale(u,cosf(a)),Vector3Scale(v,sinf(a)));
+        Vector3 s=Vector3Add(Vector3Scale(u,cosf(b)),Vector3Scale(v,sinf(b)));
+        Vector3 p=Vector3Add(start,Vector3Scale(r,startRadius)),q=Vector3Add(end,Vector3Scale(r,endRadius));
+        if(startRadius>0)EngineWireSegment(p,Vector3Add(start,Vector3Scale(s,startRadius)),color);
+        if(endRadius>0)EngineWireSegment(q,Vector3Add(end,Vector3Scale(s,endRadius)),color);
+        EngineWireSegment(p,q,color);
+    }
+    rlEnd();
+#else
+    DrawCylinderWiresEx(start,end,startRadius,endRadius,sides,color);
+#endif
+}

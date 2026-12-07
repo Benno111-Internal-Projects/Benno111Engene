@@ -29,4 +29,8 @@ void EngineBeginWireLines(void);
 void EngineWireSegment(Vector3 a,Vector3 b,Color color);
 void EngineDrawWireLine(Vector3 a,Vector3 b,Color color);
 void EngineDrawMeshEdges(Mesh mesh,Matrix transform,int maxTriangles);
+void EngineDrawWireBox(BoundingBox box,Color color);
+void EngineDrawWireCircle(Vector3 center,float radius,Vector3 axis,float angle,Color color);
+void EngineDrawWireSphere(Vector3 center,float radius,int rings,int slices,Color color);
+void EngineDrawWireCylinder(Vector3 start,Vector3 end,float startRadius,float endRadius,int sides,Color color);
 #endif
