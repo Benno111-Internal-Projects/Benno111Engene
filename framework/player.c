@@ -7,6 +7,7 @@ static const float contact = 0.001f;
 static const float minWalkableNormalY = 0.70710678f; // cos(45 degrees)
 static const float minClimbableNormalY = 0.42261826f; // cos(65 degrees)
 static const float gravity = 16.0f;
+static const float releasedJumpSpeed = 3.2f;
 
 static bool Overlaps(float center, float radius, float min, float max)
 {
@@ -223,6 +224,13 @@ void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput 
             player->grounded = false;
             player->groundGrace = 0;
             player->jumpBuffered = false;
+            player->variableJumpActive = true;
+        }
+        // Cut only a controller-launched jump, never a spring, wall climb or knockback.
+        if (input.jumpReleased && player->variableJumpActive)
+        {
+            if (player->velocity.y > releasedJumpSpeed) player->velocity.y = releasedJumpSpeed;
+            player->variableJumpActive = false;
         }
 
         bool followGround = (player->grounded || player->sliding) &&
@@ -257,6 +265,8 @@ void StepPlayer(PlayerController *player, const PlayerWorld *world, PlayerInput 
         MoveHorizontal(player, world, step, true, followGround, movement);
         MoveHorizontal(player, world, step, false, followGround, movement);
         MoveVertical(player, world, step, followGround, movement);
+        if (player->grounded || player->sliding || player->velocity.y <= 0)
+            player->variableJumpActive = false;
     }
 }
 
@@ -329,6 +339,7 @@ void StepClimbingPlayer(PlayerController *player, ClimbStamina *stamina, const P
         player->grounded = player->sliding = false;
         player->groundGrace = 0;
         player->velocity.y = 3.4f;
+        player->variableJumpActive = false;
     }
     float heightBefore = player->feet.y;
     StepPlayer(player, world, input, dt);
@@ -361,18 +372,19 @@ static bool SwimHitsBox(const PlayerController *player, const PlayerWorld *physi
     return false;
 }
 
-void StepSwimmingPlayer(PlayerController *player, const PlayerWorld *physics, bool paddle,
-                        float yaw, float pitch, float surface, float dt)
+void StepSwimmingPlayerWithSprint(PlayerController *player, const PlayerWorld *physics, bool paddle, bool sprint,
+                                  float yaw, float pitch, float surface, float dt)
 {
     if (!(dt > 0.0f)) return;
     dt = fminf(dt, 0.1f);
     pitch = Clamp(pitch, -1.15f, 1.15f);
-    float thrust = paddle ? 5.5f : 0;
+    float thrust = paddle ? (sprint ? 9.5f : 5.5f) : 0;
     Vector3 target = { thrust * sinf(yaw) * cosf(pitch),
                        thrust * sinf(pitch) + 0.75f,
                        thrust * cosf(yaw) * cosf(pitch) };
     player->velocity = Vector3Lerp(player->velocity, target, 1 - expf(-8 * dt));
     player->grounded = player->sliding = player->jumpBuffered = false;
+    player->variableJumpActive = false;
     player->groundGrace = 0;
 
     int steps = (int)ceilf(dt * 120);
@@ -401,6 +413,12 @@ void StepSwimmingPlayer(PlayerController *player, const PlayerWorld *physics, bo
     }
 }
 
+void StepSwimmingPlayer(PlayerController *player, const PlayerWorld *physics, bool paddle,
+                        float yaw, float pitch, float surface, float dt)
+{
+    StepSwimmingPlayerWithSprint(player, physics, paddle, false, yaw, pitch, surface, dt);
+}
+
 Vector2 PlayerRelativeMovement(Vector2 movement, Vector2 forward)
 {
     Vector2 right = {-forward.y, forward.x};
@@ -415,5 +433,6 @@ void ApplyPlayerKnockback(PlayerController *player, Vector3 origin, Vector2 fall
     away = Vector2Scale(Vector2Normalize(away),speed);
     player->velocity = (Vector3){away.x,lift,away.y};
     player->grounded = player->sliding = player->jumpBuffered = false;
+    player->variableJumpActive = false;
     player->groundGrace = 0;
 }

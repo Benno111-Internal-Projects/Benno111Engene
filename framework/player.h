@@ -24,13 +24,14 @@ typedef struct PlayerController {
     bool jumpBuffered; // One queued jump, consumed by the next jump opportunity.
     bool grounded;
     bool sliding;
+    bool variableJumpActive; // True only during ascent from an ordinary jump.
 } PlayerController;
 
 typedef struct PlayerInput {
     Vector2 movement; // World-space X and Z input, with magnitude up to 1.
     bool jumpPressed;
     bool sprint;
-    bool jumpReleased; // Cancel a queued jump when the input is no longer held.
+    bool jumpReleased; // Cancel a queued jump and shorten an active jump when no longer held.
 } PlayerInput;
 
 // The supplied position uses world X and Z. The world determines the spawn height.
@@ -50,6 +51,9 @@ void StepClimbingPlayer(PlayerController *player, ClimbStamina *stamina, const P
 // This integrates motion and collisions; oxygen, damage and water regions are game rules.
 void StepSwimmingPlayer(PlayerController *player, const PlayerWorld *world, bool paddle,
                         float yaw, float pitch, float surface, float dt);
+// Sprint increases paddle thrust; no paddle means no directional thrust.
+void StepSwimmingPlayerWithSprint(PlayerController *player, const PlayerWorld *world, bool paddle, bool sprint,
+                                  float yaw, float pitch, float surface, float dt);
 // Convert local right/forward input into world X/Z using a forward vector.
 Vector2 PlayerRelativeMovement(Vector2 movement, Vector2 forward);
 

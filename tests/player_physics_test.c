@@ -30,5 +30,33 @@ int main(void)
     assert(p.velocity.x==4 && p.velocity.y==3 && !p.grounded && !p.jumpBuffered);
     ApplyPlayerKnockback(&p,p.feet,(Vector2){0,-1},4,3);
     assert(p.velocity.z==-4);
+    // A held jump retains its full height; a quick release sharply reduces it.
+    PlayerController full=SpawnPlayer((Vector2){0,0},&world), tap=full;
+    float fullPeak=floor,tapPeak=floor;
+    for(int i=0;i<120;++i){
+        StepPlayer(&full,&world,(PlayerInput){.jumpPressed=i==0},1.0f/120);
+        StepPlayer(&tap,&world,(PlayerInput){.jumpPressed=i==0,.jumpReleased=i>=1},1.0f/120);
+        fullPeak=fmaxf(fullPeak,full.feet.y);tapPeak=fmaxf(tapPeak,tap.feet.y);
+    }
+    assert(fullPeak-floor>2.4f);
+    assert(tapPeak-floor<(fullPeak-floor)*.35f);
+    PlayerController impulse=SpawnPlayer((Vector2){0,0},&world);
+    ApplyPlayerKnockback(&impulse,(Vector3){0,0,-1},(Vector2){0,1},2,6);
+    StepPlayer(&impulse,&world,(PlayerInput){.jumpReleased=true},1.0f/120);
+    assert(impulse.velocity.y>5.5f);
+    PlayerController shortTap=SpawnPlayer((Vector2){0,0},&world);
+    StepPlayer(&shortTap,&world,(PlayerInput){.jumpPressed=true,.jumpReleased=true},1.0f/120);
+    assert(shortTap.feet.y>floor && shortTap.velocity.y<3.2f);
+    // Sprint is a swimming thrust modifier, not a way to move without paddling.
+    PlayerController normal=SpawnPlayer((Vector2){0,0},&world),fast=normal,idle=normal;
+    normal.feet.y=fast.feet.y=idle.feet.y=-3;
+    for(int i=0;i<60;++i){
+        StepSwimmingPlayerWithSprint(&normal,&world,true,false,0,0,0,1.0f/60);
+        StepSwimmingPlayerWithSprint(&fast,&world,true,true,0,0,0,1.0f/60);
+        StepSwimmingPlayerWithSprint(&idle,&world,false,true,0,0,0,1.0f/60);
+    }
+    assert(fast.feet.z>normal.feet.z*1.6f);
+    assert(fabsf(idle.feet.z)<.001f);
+    assert(!fast.variableJumpActive);
     return 0;
 }
