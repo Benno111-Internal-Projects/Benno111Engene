@@ -51,7 +51,28 @@ void PrepareWindowFrame(void)
         glBindRenderbuffer(GL_RENDERBUFFER, info.info.uikit.colorbuffer);
         int width, height;
         SDL_GL_GetDrawableSize(window, &width, &height);
-        if (width > 0 && height > 0) rlViewport(0, 0, width, height);
+        if (width > 0 && height > 0)
+        {
+            // Keep physical framebuffer dimensions synchronized with the
+            // native viewport, while 2D coordinates remain UIKit points.
+            rlViewport(0, 0, width, height);
+            rlSetFramebufferWidth(width);
+            rlSetFramebufferHeight(height);
+            int logicalWidth = GetScreenWidth(), logicalHeight = GetScreenHeight();
+            if (logicalWidth > 0 && logicalHeight > 0)
+            {
+                rlMatrixMode(RL_PROJECTION);
+                rlLoadIdentity();
+                rlOrtho(0, logicalWidth, logicalHeight, 0, 0, 1);
+                rlMatrixMode(RL_MODELVIEW);
+            }
+        }
+        // A previous offscreen or transparent pass may have changed these.
+        // Establish the native frame's color state before any new draw.
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        rlEnableColorBlend();
+        rlSetBlendMode(RL_BLEND_ALPHA);
+        rlEnableBackfaceCulling();
     }
 #endif
     if (rlGetVersion() == RL_OPENGL_ES_20)
