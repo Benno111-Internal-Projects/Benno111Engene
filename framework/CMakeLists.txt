@@ -69,7 +69,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(HAVE_CTYPE_H 1 CACHE INTERNAL "iOS ctype" FORCE)
     set(HAVE_ICONV_H 1 CACHE INTERNAL "iOS iconv" FORCE)
     set(HAVE_ICONV 1 CACHE INTERNAL "iOS iconv" FORCE)
-    set(HAVE_LIBICONV 0 CACHE INTERNAL "iOS iconv is in libc" FORCE)
+    set(HAVE_LIBICONV 1 CACHE INTERNAL "iOS SDK provides libiconv" FORCE)
 
     FetchContent_Declare(SDL2
         URL https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.10
@@ -77,6 +77,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         OVERRIDE_FIND_PACKAGE)
     FetchContent_MakeAvailable(SDL2)
+    # iconv is a separate SDK library on iOS; propagate it to static SDL consumers.
+    target_link_libraries(SDL2-static PUBLIC iconv)
 endif()
 
 # Desktop applications load one shared engine and one shared raylib instance.
