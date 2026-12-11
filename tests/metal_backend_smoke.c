@@ -1,0 +1,36 @@
+#include "rl_metal.h"
+#include <stdio.h>
+#include <stdlib.h>
+#define CHECK(x) do { if(!(x)){fprintf(stderr,"failed: %s (%d)\n",#x,__LINE__);return 1;} } while(0)
+int main(void)
+{
+    RLMetalContext c=rlMetalCreate();
+    CHECK(c);
+    const RLMetalVertex v[]={{{-.8f,-.8f,0,1},{1,1,1,1},{0,0}},
+        {{.8f,-.8f,0,1},{1,1,1,1},{1,0}},{{0,.8f,0,1},{1,1,1,1},{.5f,1}}};
+    const uint16_t indices[]={0,1,2}, invalid[]={0,1,3};
+    CHECK(!rlMetalCreateMesh(c,v,3,invalid,3));
+    RLMetalMesh m=rlMetalCreateMesh(c,v,3,indices,3);
+    CHECK(m);
+    const uint8_t red[]={255,0,0,255};
+    RLMetalTexture t=rlMetalCreateTexture(c,1,1,red);
+    CHECK(t);
+    const float blue[]={0,0,1,1};
+    CHECK(rlMetalBeginOffscreen(c,64,64,blue));
+    CHECK(!rlMetalBeginOffscreen(c,64,64,blue));
+    CHECK(!rlMetalDraw(c,m,t,1,3,NULL,true));
+    CHECK(rlMetalDraw(c,m,t,0,3,NULL,true));
+    CHECK(rlMetalEndFrame(c));
+    uint8_t pixels[64*64*4];
+    CHECK(!rlMetalReadPixels(c,pixels,10));
+    CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
+    const uint8_t *center=pixels+(32*64+32)*4;
+    CHECK(center[0]>240&&center[1]<10&&center[2]<10&&center[3]>240);
+    CHECK(pixels[0]<10&&pixels[1]<10&&pixels[2]>240);
+    CHECK(rlMetalBeginOffscreen(c,17,19,blue));
+    CHECK(rlMetalEndFrame(c));
+    CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
+    CHECK(pixels[2]>240);
+    rlMetalDestroyTexture(t);rlMetalDestroyMesh(m);rlMetalDestroy(c);
+    return 0;
+}

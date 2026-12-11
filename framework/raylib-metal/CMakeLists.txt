@@ -1,0 +1,12 @@
+# Standalone native smoke test; no OpenGL, raylib, or SDL dependency.
+cmake_minimum_required(VERSION 3.24)
+project(benno_raylib_metal_smoke LANGUAGES C OBJC)
+if(NOT APPLE)
+    message(FATAL_ERROR "Metal requires an Apple SDK")
+endif()
+add_executable(rl-metal-smoke rl_metal.m ../../tests/metal_backend_smoke.c)
+target_include_directories(rl-metal-smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(rl-metal-smoke PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>")
+target_link_libraries(rl-metal-smoke PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
+enable_testing()
+add_test(NAME rl-metal-smoke COMMAND rl-metal-smoke)

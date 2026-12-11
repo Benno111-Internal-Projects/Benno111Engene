@@ -116,6 +116,14 @@ if(ANDROID)
     include("${CMAKE_CURRENT_LIST_DIR}/android_raylib_viewport.cmake")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     include("${CMAKE_CURRENT_LIST_DIR}/ios_raylib_viewport.cmake")
+    # Compile the experimental native Metal overlay into the pinned raylib
+    # library without changing the existing OpenGL ES renderer selection.
+    set(metal_source "${CMAKE_CURRENT_LIST_DIR}/raylib-metal/rl_metal.m")
+    target_sources(raylib PRIVATE "${metal_source}")
+    set_source_files_properties("${metal_source}" TARGET_DIRECTORY raylib
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc" COMPILE_DEFINITIONS BENNO_RLMETAL_SDL=1)
+    target_include_directories(raylib PUBLIC "${CMAKE_CURRENT_LIST_DIR}/raylib-metal")
+    target_link_libraries(raylib "$<LINK_LIBRARY:FRAMEWORK,Metal,QuartzCore,Foundation>" SDL2::SDL2)
     # On iOS, miniaudio uses Objective-C AVAudioSession inside raylib's raudio.c.
     get_target_property(raylib_source_dir raylib SOURCE_DIR)
     set_source_files_properties("${raylib_source_dir}/raudio.c"
