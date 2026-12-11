@@ -14,7 +14,7 @@ struct SDL_Window;
    Vertices contain OpenGL-style homogeneous positions or model positions;
    mvp is column-major, NULL means identity. Textures contain RGBA8 pixels. */
 typedef struct RLMetalVertex {
-    float position[4], color[4], uv[2];
+    float position[4], color[4], uv[2], normal[4];
 } RLMetalVertex;
 bool rlMetalDeviceAvailable(void);
 RLMetalContext rlMetalCreate(void);
@@ -29,7 +29,20 @@ RLMetalMesh rlMetalCreateMesh(RLMetalContext context, const RLMetalVertex *verti
                              const uint16_t *indices, size_t indexCount);
 void rlMetalDestroyMesh(RLMetalMesh mesh);
 RLMetalTexture rlMetalCreateTexture(RLMetalContext context, unsigned width, unsigned height, const void *rgba);
+RLMetalTexture rlMetalCreateCubemap(RLMetalContext context,unsigned size,const void *rgbaFaces);
 void rlMetalDestroyTexture(RLMetalTexture texture);
+typedef enum RLMetalLightingMode {
+    RL_METAL_UNLIT, RL_METAL_MODEL, RL_METAL_TERRAIN, RL_METAL_MAZE, RL_METAL_WATER, RL_METAL_SKY
+} RLMetalLightingMode;
+/* Each parameter row is a float4 shared with MSL. Matrices are column-major.
+ * 0: mode,fog,rigged,headClip; 1: light direction,wetHair;
+ * 2: maze light offset,fringe; 3: elevation; 4: maze dimensions,flicker,arena;
+ * 5: flashlight position,enabled; 6: flashlight direction;
+ * 7/8: head bounds; 9: water eye position,time; 10: submerged,repeat texture. */
+typedef struct RLMetalLighting {
+    float p[11][4];
+    float normalMatrix[16],modelMatrix[16],headInverse[16];
+} RLMetalLighting;
 /* Reuse an existing RGBA8 texture after its previous GPU use completes. */
 bool rlMetalUpdateTexture(RLMetalContext context, RLMetalTexture texture,
                           unsigned width, unsigned height, const void *rgba);
@@ -42,6 +55,8 @@ typedef struct RLMetalSceneDrawState {
     float tint[4];
     int viewport[4], scissor[4];
     bool depthTest, depthWrite, lines, scissorEnabled;
+    RLMetalLighting lighting;
+    RLMetalTexture secondary, tertiary, cubemap;
 } RLMetalSceneDrawState;
 bool rlMetalDrawScene(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture texture,
                       size_t first, size_t count, const float *mvp, const RLMetalSceneDrawState *state);

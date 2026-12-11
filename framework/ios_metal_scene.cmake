@@ -219,7 +219,7 @@ int rlGetVersion(void)
             for(int i=0,offset=0;i<batch->drawCounter;i++){
                 rlDrawCall *d=&batch->draws[i];
                 if(d->vertexCount>0&&offset>=0&&offset<=RLGL.State.vertexCounter&&d->vertexCount<=RLGL.State.vertexCounter-offset)
-                    rlMetalSceneBatch(v->vertices,v->texcoords,v->colors,offset,d->vertexCount,d->mode,d->textureId,RLGL.State.currentShaderId,rlMatrixToFloat(mvp));
+                    rlMetalSceneBatch(v->vertices,v->texcoords,v->normals,v->colors,offset,d->vertexCount,d->mode,d->textureId,RLGL.State.currentShaderId,rlMatrixToFloat(mvp));
                 offset+=d->vertexCount+d->vertexAlignment;
             }
         }else rlMetalSceneSkip();
@@ -255,17 +255,17 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void rlEnableTextureCubemap(unsigned int id)
 {]==] [==[void rlEnableTextureCubemap(unsigned int id)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneSkip();return; }
+    if (rlMetalSceneActive()) { rlMetalSceneBindTexture(id);return; }
 ]==])
     benno_metal_replace(source [==[void rlDisableTextureCubemap(void)
 {]==] [==[void rlDisableTextureCubemap(void)
 {
-    if (rlMetalSceneActive()) { return; }
+    if (rlMetalSceneActive()) { rlMetalSceneBindTexture(0);return; }
 ]==])
     benno_metal_replace(source [==[void rlTextureParameters(unsigned int id, int param, int value)
 {]==] [==[void rlTextureParameters(unsigned int id, int param, int value)
 {
-    if (rlMetalSceneActive()) { return; }
+    if (rlMetalSceneActive()) { rlMetalSceneTextureParameters(id,param,value);return; }
 ]==])
     benno_metal_replace(source [==[void rlCubemapParameters(unsigned int id, int param, int value)
 {]==] [==[void rlCubemapParameters(unsigned int id, int param, int value)
@@ -394,7 +394,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[unsigned int rlLoadTextureCubemap(const void *data, int size, int format, int mipmapCount)
 {]==] [==[unsigned int rlLoadTextureCubemap(const void *data, int size, int format, int mipmapCount)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneSkip();return 0; }
+    if (rlMetalSceneActive()) { return rlMetalSceneLoadCubemap(data,size,format); }
 ]==])
     benno_metal_replace(source [==[void rlUpdateTexture(unsigned int id, int offsetX, int offsetY, int width, int height, int format, const void *data)
 {]==] [==[void rlUpdateTexture(unsigned int id, int offsetX, int offsetY, int width, int height, int format, const void *data)
@@ -599,7 +599,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void rlSetUniformSampler(int locIndex, unsigned int textureId)
 {]==] [==[void rlSetUniformSampler(int locIndex, unsigned int textureId)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneSkip();return; }
+    if (rlMetalSceneActive()) { rlMetalSceneSampler(locIndex,textureId);return; }
 ]==])
     benno_metal_replace(source [==[void rlLoadDrawQuad(void)
 {]==] [==[void rlLoadDrawQuad(void)

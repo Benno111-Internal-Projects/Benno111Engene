@@ -9,7 +9,7 @@
 #include <SDL_metal.h>
 #endif
 
-_Static_assert(sizeof(RLMetalVertex) == 10*sizeof(float), "Metal vertex stride");
+_Static_assert(sizeof(RLMetalVertex) == 14*sizeof(float), "Metal vertex stride");
 @interface BennoMetalMesh : NSObject
 @property(nonatomic,strong) id<MTLBuffer> vertices, indices;
 @property(nonatomic) NSUInteger count;
@@ -21,7 +21,7 @@ _Static_assert(sizeof(RLMetalVertex) == 10*sizeof(float), "Metal vertex stride")
 @property(nonatomic,strong) id<MTLCommandQueue> queue;
 @property(nonatomic,strong) id<MTLRenderPipelineState> rgbaPipeline, bgraPipeline;
 @property(nonatomic,strong) id<MTLDepthStencilState> depthOn, depthOff, depthRead;
-@property(nonatomic,strong) id<MTLTexture> white, offscreen, depth;
+@property(nonatomic,strong) id<MTLTexture> white, whiteCube, offscreen, depth;
 @property(nonatomic,strong) CAMetalLayer *layer;
 @property(nonatomic,strong) id<CAMetalDrawable> drawable;
 @property(nonatomic,strong) id<MTLCommandBuffer> command, lastOffscreen, lastSubmitted;
@@ -37,13 +37,106 @@ _Static_assert(sizeof(RLMetalVertex) == 10*sizeof(float), "Metal vertex stride")
 static NSString *const shaderSource =
 @"#include <metal_stdlib>\n"
  "using namespace metal;\n"
- "struct Out { float4 position [[position]]; float4 color; float2 uv; };\n"
- "vertex Out rl_vertex(uint i [[vertex_id]], device const float *v [[buffer(0)]], constant float4x4 &m [[buffer(1)]], constant float4 &tint [[buffer(2)]]) {\n"
- "  uint o=i*10; Out r; r.position=m*float4(v[o],v[o+1],v[o+2],v[o+3]);\n"
- "  r.position.z=(r.position.z+r.position.w)*0.5;\n"
- "  r.color=float4(v[o+4],v[o+5],v[o+6],v[o+7])*tint; r.uv=float2(v[o+8],v[o+9]); return r; }\n"
- "fragment float4 rl_fragment(Out v [[stage_in]], texture2d<float> tex [[texture(0)]]) {\n"
- "  constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear); return v.color*tex.sample(s,v.uv); }\n";
+ "struct Lighting { float4 p[11]; float4x4 normalMatrix,modelMatrix,headInverse; };\n"
+ "struct Out { float4 position [[position]]; float4 color; float2 uv; float3 local; float3 normal; float3 world; float clipW; };\n"
+ "vertex Out rl_vertex(uint i [[vertex_id]],device const float *v [[buffer(0)]],constant float4x4 &m [[buffer(1)]],constant float4 &tint [[buffer(2)]],constant Lighting &l [[buffer(3)]]) {\n"
+ "    uint o=i*14; Out r;\n"
+ "    float4 pos=float4(v[o],v[o+1],v[o+2],v[o+3]);\n"
+ "    r.local=pos.xyz; r.position=m*pos; r.clipW=r.position.w;\n"
+ "    r.position.z=(r.position.z+r.position.w)*0.5;\n"
+ "    if(int(l.p[0].x)==5)r.position.z=r.position.w;\n"
+ "    r.color=float4(v[o+4],v[o+5],v[o+6],v[o+7])*tint;\n"
+ "    r.uv=float2(v[o+8],v[o+9]);\n"
+ "    float3 n=float3(v[o+10],v[o+11],v[o+12]);\n"
+ "    r.normal=int(l.p[0].x)==1?(l.normalMatrix*float4(n,0)).xyz:n;\n"
+ "    r.world=(l.modelMatrix*pos).xyz;\n"
+ "    return r;\n"
+ "}\n"
+ "float3 safeNormal(float3 n){return n*rsqrt(max(dot(n,n),0.0001f));}\n"
+ "float3 fog(float3 c,float d,float f){return mix(c,float3(.122,.341,.388),(1-exp(-.09f*max(d-.8f,0.f)))*clamp(f,0.f,1.f));}\n"
+ "fragment float4 rl_fragment(Out v [[stage_in]],bool front [[front_facing]],\n"
+ "    texture2d<float> tex [[texture(0)]],texture2d<float> tex1 [[texture(1)]],\n"
+ "    texture2d<float> tex2 [[texture(2)]],texturecube<float> cube [[texture(3)]],\n"
+ "    constant Lighting &l [[buffer(0)]]) {\n"
+ "    constexpr sampler edge(coord::normalized,address::clamp_to_edge,filter::linear);\n"
+ "    constexpr sampler repeat(coord::normalized,address::repeat,filter::linear);\n"
+ "    int mode=int(l.p[0].x);\n"
+ "    float4 base=(l.p[10].y>0?tex.sample(repeat,v.uv):tex.sample(edge,v.uv))*v.color;\n"
+ "    float3 n=safeNormal(v.normal);\n"
+ "    if(mode==0)return base;\n"
+ "    if(mode==5)return float4(mix(cube.sample(edge,v.local).rgb,float3(.122,.341,.388),l.p[0].y*.9f),1);\n"
+ "    if(mode==1){\n"
+ "        if(l.p[0].w>0){\n"
+ "            float3 head=(l.headInverse*float4(v.local,1)).xyz;\n"
+ "            if(all(head>=l.p[7].xyz)&&all(head<=l.p[8].xyz))discard_fragment();\n"
+ "        }\n"
+ "        if(l.p[0].z>0&&!front)n=-n;\n"
+ "        if(l.p[2].w>0){\n"
+ "            float2 b=float2(.026,.026);\n"
+ "            base=(tex.sample(edge,v.uv)*4+tex.sample(edge,v.uv+float2(b.x,0))+tex.sample(edge,v.uv-float2(b.x,0))+tex.sample(edge,v.uv+float2(0,b.y))+tex.sample(edge,v.uv-float2(0,b.y)))*.125f*v.color;\n"
+ "            base.a=1;\n"
+ "        }\n"
+ "        if(base.a<.004f)discard_fragment();\n"
+ "        float sun=max(dot(n,safeNormal(l.p[1].xyz)),0.f);\n"
+ "        float sky=clamp(.5f+.5f*n.y,0.f,1.f);\n"
+ "        float3 rgb=base.rgb*max(float3(0),1+l.p[2].xyz);\n"
+ "        if(l.p[1].w>0){\n"
+ "            float lum=dot(rgb,float3(.2126,.7152,.0722));\n"
+ "            rgb=mix(rgb,mix(rgb*float3(.48,.76,.9),lum*float3(.40,.75,.96),.54f),l.p[1].w);\n"
+ "        }\n"
+ "        if(l.p[0].z>0){\n"
+ "            rgb*=.72f+.13f*sky+.15f*sun;\n"
+ "            rgb=select(1.055f*pow(max(rgb,float3(0)),float3(1.f/2.4f))-.055f,12.92f*rgb,rgb<=.0031308f);\n"
+ "        }else rgb*=mix(float3(.58,.65,.73),float3(.80,.83,.84),sky)+sun*float3(.24,.20,.15);\n"
+ "        return float4(fog(rgb,v.clipW,l.p[0].y),base.a);\n"
+ "    }\n"
+ "    if(mode==2){\n"
+ "        float3 wp=float3(v.uv.x,v.local.y,v.uv.y);\n"
+ "        float detail=1-smoothstep(14.f,72.f,v.clipW);\n"
+ "        float grass=mix(.62f,tex.sample(repeat,wp.xz*.19f).r,detail);\n"
+ "        float sediment=mix(.67f,tex1.sample(repeat,wp.xz*.13f).r,detail);\n"
+ "        float weather=smoothstep(-.27f,.37f,(wp.y-l.p[3].x)*l.p[3].y+.58f*(grass-.62f));\n"
+ "        float exposed=smoothstep(.045f,.23f,1-n.y+.08f*(sediment-.65f));\n"
+ "        float3 weight=pow(abs(n),float3(4)); weight/=max(dot(weight,float3(1)),.0001f);\n"
+ "        float3 r=wp*.15f;\n"
+ "        float rock=mix(.65f,dot(weight,float3(tex2.sample(repeat,r.zy).r,tex2.sample(repeat,r.xz).r,tex2.sample(repeat,r.xy).r)),detail);\n"
+ "        float3 tint=v.color.rgb*1.28f+.045f;\n"
+ "        float3 stone=mix(tint,dot(tint,float3(.30,.59,.11))*float3(1.08,1.04,1),.66f);\n"
+ "        float3 soil=mix(tint*(.43f+.90f*grass),tint*float3(1.14,1.04,.90)*(.38f+.94f*sediment),weather);\n"
+ "        float sun=max(dot(n,float3(.394,.788,.473)),0.f);\n"
+ "        float3 lit=mix(soil,stone*(.45f+rock),exposed)*(float3(.77,.80,.84)+sun*float3(.26,.20,.14));\n"
+ "        return float4(fog(lit,v.clipW,l.p[0].y),1);\n"
+ "    }\n"
+ "    if(mode==3){\n"
+ "        float2 dims=max(l.p[4].xy,float2(1));\n"
+ "        float2 grid=(v.local.xz+n.xz*.40f)/2.5f+float2(.5,1)*dims;\n"
+ "        float3 layers=tex1.sample(edge,(floor(grid)+clamp(fract(grid),.125f,.875f))/dims).rgb;\n"
+ "        float h=v.local.y;\n"
+ "        float fire=h<1.38f?mix(layers.r,layers.g,clamp(h/1.38f,0.f,1.f)):mix(layers.g,layers.b,clamp((h-1.38f)/2.22f,0.f,1.f));\n"
+ "        float3 light=float3(.20,.23,.29)+float3(1.24,.86,.51)*fire*l.p[4].z;\n"
+ "        if(l.p[4].w>0)light=mix(light,float3(.79,.70,.61),smoothstep(0.f,l.p[4].w*1.7f,-grid.y));\n"
+ "        float3 point=float3((grid.x-dims.x*.5f)*2.5f,h,(grid.y-dims.y)*2.5f);\n"
+ "        float3 delta=point-l.p[5].xyz;float d=length(delta);\n"
+ "        float cone=smoothstep(.82f,.96f,dot(delta/max(d,.01f),l.p[6].xyz));\n"
+ "        light+=float3(1.25,1.16,.94)*l.p[5].w*cone*(1-smoothstep(1.f,13.f,d));\n"
+ "        return float4(tex.sample(repeat,v.uv).rgb*v.color.rgb*light,base.a);\n"
+ "    }\n"
+ "    if(mode==4){\n"
+ "        float2 p=v.world.xz; float time=l.p[9].w;\n"
+ "        float a=dot(p,float2(.72,1.13))+time*1.8f;\n"
+ "        float b=dot(p,float2(-1.37,.44))-time*2.1f;\n"
+ "        float3 normal=safeNormal(float3(.09f*cos(a)-.07f*cos(b),1,.13f*cos(a)+.04f*cos(b)));\n"
+ "        float3 view=safeNormal(l.p[9].xyz-v.world);\n"
+ "        float fresnel=pow(1-clamp(abs(dot(normal,view)),0.f,1.f),3.f);\n"
+ "        float d=distance(l.p[9].xyz,v.world),sub=l.p[10].x;\n"
+ "        float3 rgb=mix(v.color.rgb*(.60f+.65f*(.5f+.5f*sin(a+.65f*sin(b)))),float3(.53,.76,.83),fresnel*.68f);\n"
+ "        float haze=1-exp(-mix(.022f,.09f,sub)*max(d-1,0.f));\n"
+ "        rgb=mix(rgb,mix(float3(.20,.43,.47),float3(.122,.341,.388),sub),haze*.85f);\n"
+ "        float alpha=mix(mix(.30f,.84f,fresnel),.28f+.26f*fresnel,sub);\n"
+ "        return float4(clamp(rgb,0.f,1.f),mix(alpha,.92f,haze*.82f));\n"
+ "    }\n"
+ "    return base;\n"
+ "}\n";
 
 static id<MTLRenderPipelineState> Pipeline(id<MTLDevice> device,id<MTLLibrary> library,MTLPixelFormat format)
 {
@@ -80,6 +173,27 @@ static id<MTLTexture> Upload(BennoMetalContext *c,unsigned w,unsigned h,const vo
     if(t) [t replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:rgba bytesPerRow:(NSUInteger)w*4];
     return t;
 }
+static id<MTLTexture> UploadCube(BennoMetalContext *c,unsigned size,const void *data)
+{
+    if(!size||size>4096||!data)return nil;
+    MTLTextureDescriptor *d=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:size mipmapped:NO];
+    d.usage=MTLTextureUsageShaderRead;
+    d.storageMode=MTLStorageModeShared;
+#if TARGET_OS_OSX
+    if(!c.device.hasUnifiedMemory)d.storageMode=MTLStorageModeManaged;
+#endif
+    id<MTLTexture> t=[c.device newTextureWithDescriptor:d];
+    for(unsigned i=0;t&&i<6;i++)[t replaceRegion:MTLRegionMake2D(0,0,size,size) mipmapLevel:0 slice:i withBytes:(const uint8_t*)data+(size_t)i*size*size*4 bytesPerRow:(size_t)size*4 bytesPerImage:(size_t)size*size*4];
+    return t;
+}
+RLMetalTexture rlMetalCreateCubemap(RLMetalContext handle,unsigned size,const void *rgbaFaces)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        id<MTLTexture> t=c?UploadCube(c,size,rgbaFaces):nil;
+        return t?(__bridge_retained void*)t:NULL;
+    }
+}
 bool rlMetalDeviceAvailable(void)
 {
     @autoreleasepool { return MTLCreateSystemDefaultDevice()!=nil; }
@@ -105,7 +219,8 @@ RLMetalContext rlMetalCreate(void)
         c.depthOff=[c.device newDepthStencilStateWithDescriptor:d];
         const uint8_t white[]={255,255,255,255};
         c.white=Upload(c,1,1,white);
-        if(!c.queue||!c.rgbaPipeline||!c.bgraPipeline||!c.depthOn||!c.depthOff||!c.depthRead||!c.white)return NULL;
+        uint8_t cubeWhite[24];memset(cubeWhite,255,sizeof(cubeWhite));c.whiteCube=UploadCube(c,1,cubeWhite);
+        if(!c.queue||!c.rgbaPipeline||!c.bgraPipeline||!c.depthOn||!c.depthOff||!c.depthRead||!c.white||!c.whiteCube)return NULL;
         return (__bridge_retained void *)c;
     }
 }
@@ -282,7 +397,18 @@ bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture text
     [c.encoder setVertexBuffer:m.vertices offset:0 atIndex:0];
     [c.encoder setVertexBytes:mvp?mvp:identity length:sizeof(identity) atIndex:1];
     [c.encoder setVertexBytes:state?state->tint:white length:sizeof(white) atIndex:2];
+    static const RLMetalLighting unlit={0};
+    const RLMetalLighting *light=state?&state->lighting:&unlit;
+    [c.encoder setVertexBytes:light length:sizeof(*light) atIndex:3];
+    [c.encoder setFragmentBytes:light length:sizeof(*light) atIndex:0];
+    id<MTLTexture> second=state&&state->secondary?(__bridge id<MTLTexture>)state->secondary:c.white;
+    id<MTLTexture> third=state&&state->tertiary?(__bridge id<MTLTexture>)state->tertiary:c.white;
+    id<MTLTexture> cube=state&&state->cubemap?(__bridge id<MTLTexture>)state->cubemap:c.whiteCube;
+    if(t.textureType!=MTLTextureType2D||second.textureType!=MTLTextureType2D||third.textureType!=MTLTextureType2D||cube.textureType!=MTLTextureTypeCube)return false;
     [c.encoder setFragmentTexture:t atIndex:0];
+    [c.encoder setFragmentTexture:second atIndex:1];
+    [c.encoder setFragmentTexture:third atIndex:2];
+    [c.encoder setFragmentTexture:cube atIndex:3];
     MTLPrimitiveType primitive=lines?MTLPrimitiveTypeLine:MTLPrimitiveTypeTriangle;
     if(m.indices)[c.encoder drawIndexedPrimitives:primitive indexCount:count indexType:MTLIndexTypeUInt16 indexBuffer:m.indices indexBufferOffset:first*sizeof(uint16_t)];
     else [c.encoder drawPrimitives:primitive vertexStart:first vertexCount:count];

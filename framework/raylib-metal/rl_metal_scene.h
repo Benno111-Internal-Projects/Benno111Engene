@@ -38,6 +38,8 @@ void rlMetalSceneAttributeEnabled(unsigned index,bool enabled);
 void rlMetalSceneAttributeDefault(int index,const void *data,int count);
 unsigned rlMetalSceneLoadTexture(const void *data,int w,int h,int format);
 void rlMetalSceneUpdateTexture(unsigned id,int x,int y,int w,int h,int format,const void *data);
+unsigned rlMetalSceneLoadCubemap(const void *data,int size,int format);
+void rlMetalSceneTextureParameters(unsigned id,int param,int value);
 void rlMetalSceneDeleteTexture(unsigned id);
 void rlMetalSceneTextureSlot(int slot);
 void rlMetalSceneBindTexture(unsigned id);
@@ -48,8 +50,9 @@ int rlMetalSceneAttributeLocation(unsigned id,const char *name);
 void rlMetalSceneBindShader(unsigned id);
 void rlMetalSceneUniform(int loc,const void *data,int type,int count);
 void rlMetalSceneMatrix(int loc,const float *m);
+void rlMetalSceneSampler(int loc,unsigned texture);
 void rlMetalSceneDraw(int first,int count,const void *indices,bool indexed);
-void rlMetalSceneBatch(const float *position,const float *uv,const unsigned char *color,
+void rlMetalSceneBatch(const float *position,const float *uv,const float *normal,const unsigned char *color,
                        int first,int count,int mode,unsigned texture,unsigned shader,const float *mvp);
 void rlMetalSceneSkip(void);
 #endif

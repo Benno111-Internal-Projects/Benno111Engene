@@ -17,7 +17,7 @@ typedef struct SceneBuffer {
     struct SceneBuffer *next;
 } SceneBuffer;
 typedef struct SceneTexture {
-    unsigned id;int w,h;size_t bytes;RLMetalTexture native;
+    unsigned id;int w,h;size_t bytes;RLMetalTexture native;bool cube,repeat;
     struct SceneTexture *next;
 } SceneTexture;
 typedef struct SceneAttribute {
@@ -25,7 +25,7 @@ typedef struct SceneAttribute {
     uint64_t revision;float constant[4];
 } SceneAttribute;
 typedef struct SceneKey {
-    SceneAttribute position,uv,color;
+    SceneAttribute position,uv,color,normal;
     unsigned indexBuffer,mode;
     uint64_t indexRevision;
     size_t indexOffset,first,count;
@@ -34,15 +34,20 @@ typedef struct SceneCachedMesh {
     SceneKey key;RLMetalMesh mesh;size_t bytes;uint64_t touched;
 } SceneCachedMesh;
 
-typedef enum SceneShaderKind { SCENE_DEFAULT,SCENE_MODEL,SCENE_TERRAIN,SCENE_UNSUPPORTED } SceneShaderKind;
+typedef enum SceneShaderKind { SCENE_DEFAULT=RL_METAL_UNLIT,SCENE_MODEL=RL_METAL_MODEL,SCENE_TERRAIN=RL_METAL_TERRAIN,SCENE_MAZE=RL_METAL_MAZE,SCENE_WATER=RL_METAL_WATER,SCENE_SKY=RL_METAL_SKY,SCENE_UNSUPPORTED } SceneShaderKind;
 typedef struct SceneShader {
     unsigned id;
     SceneShaderKind kind;
     float mvp[16],tint[4];
-    int textureSlot;
+    int textureSlot,layerSlots[3],skySlot;
+    unsigned lightmap;
+    RLMetalLighting lighting;
     struct SceneShader *next;
 } SceneShader;
-enum { U_MVP=16,U_TINT,U_TEXTURE,U_GROUND,U_SEDIMENT,U_ROCK };
+enum { U_MVP=16,U_TINT,U_TEXTURE,U_GROUND,U_SEDIMENT,U_ROCK,U_LIGHTMAP,U_SKY,
+    U_NORMAL,U_MODEL,U_HEAD_MATRIX,U_FOG,U_RIGGED,U_HEAD_CLIP,U_LIGHT_DIR,U_WET,
+    U_MAZE_OFFSET,U_FRINGE,U_ELEVATION,U_MAZE_SIZE,U_FLICKER,U_ARENA,
+    U_FLASH_POS,U_FLASH_DIR,U_FLASH_ON,U_HEAD_MIN,U_HEAD_MAX,U_EYE,U_WATER_TIME,U_SUBMERGED };
 static RLMetalContext context;
 static SDL_Window *owner;
 static SceneBuffer *buffers;
@@ -299,10 +304,31 @@ unsigned rlMetalSceneLoadTexture(const void *data,int w,int h,int format)
 void rlMetalSceneUpdateTexture(unsigned id,int x,int y,int w,int h,int format,const void *data)
 {
     SceneTexture *t=FindTexture(id);
-    if(!t||x||y||w!=t->w||h!=t->h){rlMetalSceneSkip();return;}
+    if(!t||t->cube||x||y||w!=t->w||h!=t->h){rlMetalSceneSkip();return;}
     RLMetalTexture native=CreateTexture(data,w,h,format);
     if(!native){rlMetalSceneSkip();return;}
     rlMetalDestroyTexture(t->native);t->native=native;
+}
+unsigned rlMetalSceneLoadCubemap(const void *data,int size,int format)
+{
+    size_t face=MetalScenePixelBytes(size,size);
+    MetalScenePixelFormat f;
+    if(!data||!face||face>(maxTextures-textureBytes)/6||!PixelFormat(format,&f)){rlMetalSceneSkip();return 0;}
+    uint8_t *rgba=malloc(face*6);
+    if(!rgba)return 0;
+    unsigned stride=MetalScenePixelStride(f);
+    for(size_t i=0;i<face*6/4;i++)MetalSceneDecodePixel(f,(const uint8_t*)data+i*stride,rgba+i*4);
+    RLMetalTexture native=rlMetalCreateCubemap(context,(unsigned)size,rgba);free(rgba);
+    if(!native)return 0;
+    SceneTexture *t=calloc(1,sizeof(*t));unsigned id=AllocateId();
+    if(!t||!id){free(t);rlMetalDestroyTexture(native);return 0;}
+    t->id=id;t->w=t->h=size;t->bytes=face*6;t->native=native;t->cube=true;
+    t->next=textures;textures=t;textureBytes+=t->bytes;return id;
+}
+void rlMetalSceneTextureParameters(unsigned id,int param,int value)
+{
+    SceneTexture *t=FindTexture(id);
+    if(t&&(param==RL_TEXTURE_WRAP_S||param==RL_TEXTURE_WRAP_T))t->repeat=value==RL_TEXTURE_WRAP_REPEAT;
 }
 void rlMetalSceneDeleteTexture(unsigned id)
 {
@@ -322,8 +348,18 @@ unsigned rlMetalSceneLoadShader(const char *vs,const char *fs)
     if(!vs&&!fs)s->kind=SCENE_DEFAULT;
     else if(vs&&fs&&strstr(vs,"mvp")&&strstr(fs,"uniform sampler2D ground"))s->kind=SCENE_TERRAIN;
     else if(vs&&fs&&strstr(vs,"mvp")&&strstr(fs,"lightDirection")&&strstr(fs,"texture0"))s->kind=SCENE_MODEL;
+    else if(vs&&fs&&strstr(fs,"lightmap")&&strstr(fs,"mazeSize"))s->kind=SCENE_MAZE;
+    else if(vs&&fs&&strstr(fs,"samplerCube skybox"))s->kind=SCENE_SKY;
+    else if(vs&&fs&&strstr(fs,"waterTime")&&strstr(fs,"eyePosition"))s->kind=SCENE_WATER;
     else s->kind=SCENE_UNSUPPORTED;
     memcpy(s->mvp,identity,sizeof(identity));
+    memcpy(s->lighting.normalMatrix,identity,sizeof(identity));
+    memcpy(s->lighting.modelMatrix,identity,sizeof(identity));
+    memcpy(s->lighting.headInverse,identity,sizeof(identity));
+    s->lighting.p[0][0]=(float)s->kind;
+    s->lighting.p[1][0]=.394f;s->lighting.p[1][1]=.788f;s->lighting.p[1][2]=.473f;
+    s->lighting.p[3][1]=1;s->lighting.p[4][0]=s->lighting.p[4][1]=1;s->lighting.p[4][2]=1;
+    s->layerSlots[0]=0;s->layerSlots[1]=1;s->layerSlots[2]=2;
     for(int i=0;i<4;i++)s->tint[i]=1;
     s->next=shaders;shaders=s;
     if(s->kind==SCENE_UNSUPPORTED)SDL_Log("raylib Metal: unsupported shader descriptor; draws will be omitted");
@@ -341,21 +377,31 @@ int rlMetalSceneUniformLocation(unsigned id,const char *name)
     SceneShader *s=FindShader(id);
     if(!s||!name)return -1;
     if(!strcmp(name,"mvp"))return U_MVP;
-    if(!strcmp(name,"colDiffuse")&&s->kind!=SCENE_UNSUPPORTED)return U_TINT;
-    if(!strcmp(name,"texture0")&&(s->kind==SCENE_DEFAULT||s->kind==SCENE_MODEL))return U_TEXTURE;
-    // Terrain keeps declared material slots for callers; native base pass is untextured.
-    if(s->kind==SCENE_TERRAIN){
-        if(!strcmp(name,"ground"))return U_GROUND;
-        if(!strcmp(name,"sediment"))return U_SEDIMENT;
-        if(!strcmp(name,"rock"))return U_ROCK;
-    }
+    if(s->kind==SCENE_UNSUPPORTED)return -1;
+    static const struct {const char *name;int loc;unsigned kinds;} uniforms[]={
+        {"colDiffuse",U_TINT,0x13},{"texture0",U_TEXTURE,0x0b},
+        {"ground",U_GROUND,4},{"sediment",U_SEDIMENT,4},{"rock",U_ROCK,4},{"elevation",U_ELEVATION,4},
+        {"lightmap",U_LIGHTMAP,8},{"mazeSize",U_MAZE_SIZE,8},{"flicker",U_FLICKER,8},{"arenaEntry",U_ARENA,8},
+        {"flashlightPosition",U_FLASH_POS,8},{"flashlightDirection",U_FLASH_DIR,8},{"flashlightEnabled",U_FLASH_ON,8},
+        {"skybox",U_SKY,32},{"matNormal",U_NORMAL,2},{"matModel",U_MODEL,16},{"firstPersonHeadInverse",U_HEAD_MATRIX,2},
+        {"waterFog",U_FOG,38},{"riggedAvatar",U_RIGGED,2},{"firstPersonHeadClip",U_HEAD_CLIP,2},
+        {"lightDirection",U_LIGHT_DIR,2},{"wetHair",U_WET,2},{"mazeLightOffset",U_MAZE_OFFSET,2},
+        {"fringeEyeFilter",U_FRINGE,2},{"firstPersonHeadMin",U_HEAD_MIN,2},{"firstPersonHeadMax",U_HEAD_MAX,2},
+        {"eyePosition",U_EYE,16},{"waterTime",U_WATER_TIME,16},{"submerged",U_SUBMERGED,16}
+    };
+    for(size_t i=0;i<sizeof(uniforms)/sizeof(*uniforms);i++)
+        if((uniforms[i].kinds&(1u<<s->kind))&&!strcmp(name,uniforms[i].name))return uniforms[i].loc;
     return -1;
 }
 int rlMetalSceneAttributeLocation(unsigned id,const char *name)
 {
-    if(!FindShader(id)||!name)return -1;
-    const char *names[]={"vertexPosition","vertexTexCoord","vertexNormal","vertexColor","vertexTangent","vertexTexCoord2"};
-    for(int i=0;i<6;i++)if(!strcmp(name,names[i]))return i;
+    SceneShader *s=FindShader(id);
+    if(!s||!name)return -1;
+    if(!strcmp(name,"vertexPosition"))return 0;
+    if(s->kind==SCENE_SKY||s->kind==SCENE_WATER)return -1;
+    if(!strcmp(name,"vertexTexCoord"))return 1;
+    if(!strcmp(name,"vertexNormal")&&s->kind!=SCENE_DEFAULT)return 2;
+    if(!strcmp(name,"vertexColor"))return 3;
     return -1;
 }
 void rlMetalSceneBindShader(unsigned id){boundShader=id;}
@@ -363,13 +409,45 @@ void rlMetalSceneUniform(int loc,const void *data,int type,int count)
 {
     SceneShader *s=FindShader(boundShader);
     if(!s||!data||count<=0||loc<0)return;
-    if(loc==U_TINT&&type==RL_SHADER_UNIFORM_VEC4)memcpy(s->tint,data,sizeof(s->tint));
-    else if(loc==U_TEXTURE&&(type==RL_SHADER_UNIFORM_INT||type==RL_SHADER_UNIFORM_SAMPLER2D))memcpy(&s->textureSlot,data,sizeof(int));
+    float (*p)[4]=s->lighting.p;
+    if(type==RL_SHADER_UNIFORM_INT||type==RL_SHADER_UNIFORM_SAMPLER2D){
+        int v;memcpy(&v,data,sizeof(v));
+        switch(loc){
+            case U_TEXTURE:s->textureSlot=v;break;
+            case U_GROUND:case U_SEDIMENT:case U_ROCK:s->layerSlots[loc-U_GROUND]=v;break;
+            case U_SKY:s->skySlot=v;break;
+            case U_RIGGED:p[0][2]=(float)v;break;
+            case U_HEAD_CLIP:p[0][3]=(float)v;break;
+            case U_FRINGE:p[2][3]=(float)v;break;
+        }
+        return;
+    }
+    if(type==RL_SHADER_UNIFORM_VEC4&&loc==U_TINT){memcpy(s->tint,data,sizeof(s->tint));return;}
+    if(type==RL_SHADER_UNIFORM_VEC3){
+        float *dst=loc==U_LIGHT_DIR?p[1]:loc==U_MAZE_OFFSET?p[2]:loc==U_FLASH_POS?p[5]:
+            loc==U_FLASH_DIR?p[6]:loc==U_HEAD_MIN?p[7]:loc==U_HEAD_MAX?p[8]:loc==U_EYE?p[9]:NULL;
+        if(dst)memcpy(dst,data,3*sizeof(float));return;
+    }
+    if(type==RL_SHADER_UNIFORM_VEC2){float *dst=loc==U_ELEVATION?p[3]:loc==U_MAZE_SIZE?p[4]:NULL;if(dst)memcpy(dst,data,2*sizeof(float));return;}
+    if(type==RL_SHADER_UNIFORM_FLOAT){
+        float v;memcpy(&v,data,sizeof(v));
+        switch(loc){case U_FOG:p[0][1]=v;break;case U_WET:p[1][3]=v;break;
+            case U_FLICKER:p[4][2]=v;break;case U_ARENA:p[4][3]=v;break;
+            case U_FLASH_ON:p[5][3]=v;break;case U_WATER_TIME:p[9][3]=v;break;case U_SUBMERGED:p[10][0]=v;break;}
+    }
+}
+void rlMetalSceneSampler(int loc,unsigned texture)
+{
+    SceneShader *s=FindShader(boundShader);
+    if(s&&loc==U_LIGHTMAP)s->lightmap=texture;
+    else rlMetalSceneSkip();
 }
 void rlMetalSceneMatrix(int loc,const float *m)
 {
     SceneShader *s=FindShader(boundShader);
-    if(s&&m&&loc==U_MVP)memcpy(s->mvp,m,sizeof(s->mvp));
+    if(!s||!m)return;
+    float *dst=loc==U_MVP?s->mvp:loc==U_NORMAL?s->lighting.normalMatrix:loc==U_MODEL?s->lighting.modelMatrix:loc==U_HEAD_MATRIX?s->lighting.headInverse:NULL;
+    if(dst)memcpy(dst,m,16*sizeof(float));
 }
 static bool AttributeValue(const SceneAttribute *a,size_t index,float *out,int components)
 {
@@ -395,7 +473,7 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
     *cached=false;
     SceneBuffer *ibo=key->indexBuffer?FindBuffer(key->indexBuffer):NULL;
     if(key->indexBuffer&&!ibo)return NULL;
-    bool useCache=StaticAttribute(&key->position)&&StaticAttribute(&key->uv)&&StaticAttribute(&key->color)&&(!ibo||!ibo->dynamic);
+    bool useCache=StaticAttribute(&key->position)&&StaticAttribute(&key->uv)&&StaticAttribute(&key->color)&&StaticAttribute(&key->normal)&&(!ibo||!ibo->dynamic);
     if(useCache)for(int i=0;i<CACHE_COUNT;i++)if(cache[i].mesh&&!memcmp(&cache[i].key,key,sizeof(*key))){
         cache[i].touched=++clockTick;*cached=true;return cache[i].mesh;
     }
@@ -418,7 +496,8 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
         RLMetalVertex *v=&vertices[i];size_t at=first+i;
         if(!AttributeValue(&key->position,at,v->position,4)||
            !AttributeValue(&key->color,at,v->color,4)||
-           !AttributeValue(&key->uv,at,v->uv,2)){ok=false;break;}
+           !AttributeValue(&key->uv,at,v->uv,2)||
+           !AttributeValue(&key->normal,at,v->normal,3)){ok=false;break;}
     }
     RLMetalMesh mesh=ok?rlMetalCreateMesh(context,vertices,n,indices,indices?key->count:0):NULL;
     size_t bytes=n*sizeof(*vertices)+(indices?key->count*2:0);
@@ -441,7 +520,7 @@ static bool ResolveAttribute(unsigned index,SceneAttribute *out,bool required)
     *out=attributes[index];
     if(!out->enabled)return !required;
     SceneBuffer *b=FindBuffer(out->buffer);
-    if(!b)return false;
+    if(!b){if(required)return false;out->enabled=false;return true;}
     out->revision=b->revision;return true;
 }
 static bool CanDraw(SceneShader *s)
@@ -453,19 +532,31 @@ static bool CanDraw(SceneShader *s)
 static void Submit(RLMetalMesh mesh,bool cached,size_t count,bool lines,SceneShader *s,unsigned texture,const float *mvp,const float tint[4])
 {
     if(!mesh){rlMetalSceneSkip();return;}
-    SceneTexture *t=FindTexture(texture);
+    SceneTexture *t=FindTexture(texture),*second=NULL,*third=NULL,*cube=NULL;
+    if(s->kind==SCENE_TERRAIN){
+        int a=s->layerSlots[0],b=s->layerSlots[1],c=s->layerSlots[2];
+        t=a>=0&&a<16?FindTexture(texturesBySlot[a]):NULL;
+        second=b>=0&&b<16?FindTexture(texturesBySlot[b]):NULL;
+        third=c>=0&&c<16?FindTexture(texturesBySlot[c]):NULL;
+    }else if(s->kind==SCENE_MAZE)second=FindTexture(s->lightmap);
+    else if(s->kind==SCENE_SKY)cube=s->skySlot>=0&&s->skySlot<16?FindTexture(texturesBySlot[s->skySlot]):NULL;
     bool drawn=false;
     if((!texture||t)&&EnsureFrame()){
         RLMetalSceneDrawState state=drawState;
         state.lines=lines;memcpy(state.tint,tint,sizeof(state.tint));
+        state.lighting=s->lighting;
+        state.lighting.p[10][1]=t&&t->repeat?1:0;
+        state.secondary=second&&!second->cube?second->native:NULL;
+        state.tertiary=third&&!third->cube?third->native:NULL;
+        state.cubemap=cube&&cube->cube?cube->native:NULL;
         state.viewport[1]=height-state.viewport[1]-state.viewport[3];
         state.scissor[1]=height-state.scissor[1]-state.scissor[3];
-        drawn=rlMetalDrawScene(context,mesh,t?t->native:NULL,0,count,mvp,&state);
+        drawn=rlMetalDrawScene(context,mesh,t&&!t->cube?t->native:NULL,0,count,mvp,&state);
     }
     if(!cached)rlMetalDestroyMesh(mesh);
     if(!drawn){rlMetalSceneSkip();return;}
     current.draws++;
-    if(s->kind!=SCENE_DEFAULT)current.simplified++;
+    if(s->kind==SCENE_WATER)current.simplified++;
     if(lines)current.lines+=count/2;else current.triangles+=count/3;
 }
 void rlMetalSceneDraw(int first,int count,const void *indices,bool indexed)
@@ -479,9 +570,14 @@ void rlMetalSceneDraw(int first,int count,const void *indices,bool indexed)
         if(!b||(size_t)first>(SIZE_MAX-(uintptr_t)indices)/2){rlMetalSceneSkip();return;}
         key.indexBuffer=boundIndex;key.indexOffset=(uintptr_t)indices+(size_t)first*2;key.indexRevision=b->revision;
     }
-    if(!ResolveAttribute(0,&key.position,true)||!ResolveAttribute(1,&key.uv,false)||!ResolveAttribute(3,&key.color,false)){rlMetalSceneSkip();return;}
+    if(!ResolveAttribute(0,&key.position,true)){rlMetalSceneSkip();return;}
+    key.color.constant[0]=key.color.constant[1]=key.color.constant[2]=key.color.constant[3]=1;
+    key.normal.constant[1]=1;
+    if(s->kind!=SCENE_SKY&&s->kind!=SCENE_WATER){
+        if(!ResolveAttribute(1,&key.uv,false)||!ResolveAttribute(3,&key.color,false)||!ResolveAttribute(2,&key.normal,false)){rlMetalSceneSkip();return;}
+    }
     unsigned texture=0;
-    if(s->kind!=SCENE_TERRAIN){
+    if(s->kind!=SCENE_TERRAIN&&s->kind!=SCENE_SKY&&s->kind!=SCENE_WATER){
         if(s->textureSlot<0||s->textureSlot>=16){rlMetalSceneSkip();return;}
         texture=texturesBySlot[s->textureSlot];
     }
@@ -491,7 +587,7 @@ void rlMetalSceneDraw(int first,int count,const void *indices,bool indexed)
         Submit(mesh,cached,(size_t)count,false,s,texture,s->mvp,s->tint);
     }
 }
-void rlMetalSceneBatch(const float *pos,const float *uv,const unsigned char *color,int first,int count,int mode,unsigned texture,unsigned shader,const float *mvp)
+void rlMetalSceneBatch(const float *pos,const float *uv,const float *normal,const unsigned char *color,int first,int count,int mode,unsigned texture,unsigned shader,const float *mvp)
 {
     if(!count)return;
     SceneShader *s=FindShader(shader);
@@ -507,7 +603,7 @@ void rlMetalSceneBatch(const float *pos,const float *uv,const unsigned char *col
         size_t at=(size_t)first+i;
         v[i]=(RLMetalVertex){{pos[at*3],pos[at*3+1],pos[at*3+2],1},
             {color[at*4]/255.f,color[at*4+1]/255.f,color[at*4+2]/255.f,color[at*4+3]/255.f},
-            {uv[at*2],uv[at*2+1]}};
+            {uv[at*2],uv[at*2+1]}, {normal?normal[at*3]:0,normal?normal[at*3+1]:1,normal?normal[at*3+2]:0,0}};
     }
     for(size_t i=0;i<n;i+=6){uint16_t b=(uint16_t)(i/6*4);idx[i]=b;idx[i+1]=b+1;idx[i+2]=b+2;idx[i+3]=b;idx[i+4]=b+2;idx[i+5]=b+3;}
     @autoreleasepool {
