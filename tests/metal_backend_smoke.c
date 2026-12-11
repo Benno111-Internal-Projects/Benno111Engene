@@ -28,6 +28,15 @@ int main(void)
     const uint8_t *center=pixels+(32*64+32)*4;
     CHECK(center[0]>240&&center[1]<10&&center[2]<10&&center[3]>240);
     CHECK(pixels[0]<10&&pixels[1]<10&&pixels[2]>240);
+    const uint8_t green[]={0,255,0,255};
+    CHECK(!rlMetalUpdateTexture(c,t,2,1,green));
+    CHECK(rlMetalUpdateTexture(c,t,1,1,green));
+    CHECK(rlMetalBeginOffscreen(c,64,64,blue));
+    CHECK(!rlMetalUpdateTexture(c,t,1,1,red));
+    CHECK(rlMetalDraw(c,m,t,0,3,NULL,true));
+    CHECK(rlMetalEndFrame(c));
+    CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
+    CHECK(center[0]<10&&center[1]>240&&center[2]<10);
     CHECK(rlMetalBeginOffscreen(c,17,19,blue));
     CHECK(rlMetalEndFrame(c));
     CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));

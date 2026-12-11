@@ -125,7 +125,7 @@ bool rlMetalAttachWindow(RLMetalContext handle,struct SDL_Window *window)
 {
 #ifdef BENNO_RLMETAL_SDL
     BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
-    if(!c||!window||c.view||c.encoder||![NSThread isMainThread])return false;
+    if(!c||!window||c.layer||c.encoder||![NSThread isMainThread])return false;
     Uint32 flags=SDL_GetWindowFlags(window);
     if(!(flags&SDL_WINDOW_METAL)||(flags&SDL_WINDOW_OPENGL))return false;
     SDL_MetalView view=SDL_Metal_CreateView(window);
@@ -137,6 +137,18 @@ bool rlMetalAttachWindow(RLMetalContext handle,struct SDL_Window *window)
 #else
     (void)handle;(void)window;return false;
 #endif
+}
+bool rlMetalAttachLayer(RLMetalContext handle,void *layerHandle)
+{
+    BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+    CAMetalLayer *layer=(__bridge CAMetalLayer *)layerHandle;
+    if(!c||!layer||c.layer||c.encoder||![NSThread isMainThread]||
+       ![layer isKindOfClass:[CAMetalLayer class]])return false;
+    layer.device=c.device;
+    layer.pixelFormat=MTLPixelFormatBGRA8Unorm;
+    layer.framebufferOnly=YES;
+    c.layer=layer;
+    return true;
 }
 static bool Begin(BennoMetalContext *c,id<MTLTexture> color,const float *clear)
 {
@@ -167,9 +179,11 @@ bool rlMetalBeginFrame(RLMetalContext handle,const float clear[4])
             NSLog(@"raylib Metal command buffer: %@",c.lastSubmitted.error);return false;
         }
 #ifdef BENNO_RLMETAL_SDL
-        int w=0,h=0; SDL_Metal_GetDrawableSize(c.window,&w,&h);
-        if(w<=0||h<=0)return false;
-        c.layer.drawableSize=CGSizeMake(w,h);
+        if(c.window){
+            int w=0,h=0; SDL_Metal_GetDrawableSize(c.window,&w,&h);
+            if(w<=0||h<=0)return false;
+            c.layer.drawableSize=CGSizeMake(w,h);
+        }
 #endif
         id<CAMetalDrawable> drawable=[c.layer nextDrawable];
         if(!drawable||!Begin(c,drawable.texture,clear))return false;
@@ -213,6 +227,20 @@ RLMetalTexture rlMetalCreateTexture(RLMetalContext handle,unsigned w,unsigned h,
     }
 }
 void rlMetalDestroyTexture(RLMetalTexture texture){if(texture){(void)CFBridgingRelease(texture);}}
+bool rlMetalUpdateTexture(RLMetalContext handle,RLMetalTexture texture,unsigned w,unsigned h,const void *rgba)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        id<MTLTexture> t=(__bridge id<MTLTexture>)texture;
+        if(!c||!t||!rgba||c.encoder||!w||!h||t.device!=c.device||
+           t.pixelFormat!=MTLPixelFormatRGBA8Unorm||t.width!=w||t.height!=h||
+           t.storageMode==MTLStorageModePrivate||t.storageMode==MTLStorageModeMemoryless)return false;
+        [c.lastSubmitted waitUntilCompleted];
+        if(c.lastSubmitted&&c.lastSubmitted.status!=MTLCommandBufferStatusCompleted)return false;
+        [t replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:rgba bytesPerRow:(NSUInteger)w*4];
+        return true;
+    }
+}
 bool rlMetalDraw(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture texture,size_t first,size_t count,const float *mvp,bool depth)
 {
     BennoMetalContext *c=(__bridge BennoMetalContext *)handle;

@@ -122,7 +122,11 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_sources(raylib PRIVATE "${metal_source}")
     set_source_files_properties("${metal_source}" TARGET_DIRECTORY raylib
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc" COMPILE_DEFINITIONS BENNO_RLMETAL_SDL=1)
+    set(compat_source "${CMAKE_CURRENT_LIST_DIR}/raylib-metal/rl_metal_compat.m")
+    target_sources(raylib PRIVATE "${compat_source}")
+    set_source_files_properties("${compat_source}" TARGET_DIRECTORY raylib PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_include_directories(raylib PUBLIC "${CMAKE_CURRENT_LIST_DIR}/raylib-metal")
+    include("${CMAKE_CURRENT_LIST_DIR}/ios_metal_compat.cmake")
     target_link_libraries(raylib "$<LINK_LIBRARY:FRAMEWORK,Metal,QuartzCore,Foundation>" SDL2::SDL2)
     # On iOS, miniaudio uses Objective-C AVAudioSession inside raylib's raudio.c.
     get_target_property(raylib_source_dir raylib SOURCE_DIR)

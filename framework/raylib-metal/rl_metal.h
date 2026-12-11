@@ -20,6 +20,9 @@ bool rlMetalDeviceAvailable(void);
 RLMetalContext rlMetalCreate(void);
 void rlMetalDestroy(RLMetalContext context);
 bool rlMetalAttachWindow(RLMetalContext context, struct SDL_Window *window);
+/* Attach a caller-owned CAMetalLayer, without changing the SDL window or GL
+   context. The caller manages its drawableSize and removes it after destroy. */
+bool rlMetalAttachLayer(RLMetalContext context, void *layer);
 bool rlMetalBeginFrame(RLMetalContext context, const float clear[4]);
 bool rlMetalBeginOffscreen(RLMetalContext context, unsigned width, unsigned height, const float clear[4]);
 RLMetalMesh rlMetalCreateMesh(RLMetalContext context, const RLMetalVertex *vertices, size_t count,
@@ -27,6 +30,9 @@ RLMetalMesh rlMetalCreateMesh(RLMetalContext context, const RLMetalVertex *verti
 void rlMetalDestroyMesh(RLMetalMesh mesh);
 RLMetalTexture rlMetalCreateTexture(RLMetalContext context, unsigned width, unsigned height, const void *rgba);
 void rlMetalDestroyTexture(RLMetalTexture texture);
+/* Reuse an existing RGBA8 texture after its previous GPU use completes. */
+bool rlMetalUpdateTexture(RLMetalContext context, RLMetalTexture texture,
+                          unsigned width, unsigned height, const void *rgba);
 /* Draw a range of triangles, in index units for indexed meshes. */
 bool rlMetalDraw(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture texture,
                  size_t first, size_t count, const float *mvp, bool depth);
