@@ -62,6 +62,21 @@ int main(void)
     CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
     CHECK(center[1]>240);
     rlMetalDestroyTexture(lightmap);
+    state=(RLMetalSceneDrawState){.tint={1,1,1,1},.viewport={0,0,64,64},.blend=RL_METAL_BLEND_EXPOSURE};
+    const float gray[]={.25f,.25f,.25f,1};
+    state.tint[0]=state.tint[1]=state.tint[2]=.25f;
+    CHECK(rlMetalBeginOffscreen(c,64,64,gray));
+    CHECK(rlMetalDrawScene(c,m,NULL,0,3,NULL,&state));CHECK(rlMetalEndFrame(c));
+    CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
+    CHECK(center[0]>=77&&center[0]<=83&&center[3]==255);
+    state=(RLMetalSceneDrawState){.tint={1,1,1,1},.viewport={0,0,64,64}};
+    state.lighting.p[0][0]=RL_METAL_MODEL;state.lighting.p[0][3]=1;
+    for(int i=0;i<16;i++)state.lighting.headInverse[i]=(i%5==0)?1:0;
+    for(int i=0;i<3;i++){state.lighting.p[7][i]=-1;state.lighting.p[8][i]=1;}
+    CHECK(rlMetalBeginOffscreen(c,64,64,blue));
+    CHECK(rlMetalDrawScene(c,m,t,0,3,NULL,&state));CHECK(rlMetalEndFrame(c));
+    CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
+    CHECK(center[2]>240&&center[1]<10);
     CHECK(rlMetalBeginOffscreen(c,17,19,blue));
     CHECK(rlMetalEndFrame(c));
     CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));

@@ -19,7 +19,8 @@ _Static_assert(sizeof(RLMetalVertex) == 14*sizeof(float), "Metal vertex stride")
 @interface BennoMetalContext : NSObject
 @property(nonatomic,strong) id<MTLDevice> device;
 @property(nonatomic,strong) id<MTLCommandQueue> queue;
-@property(nonatomic,strong) id<MTLRenderPipelineState> rgbaPipeline, bgraPipeline;
+@property(nonatomic,strong) NSArray<id<MTLRenderPipelineState>> *rgbaPipelines, *bgraPipelines;
+@property(nonatomic) bool rgbaTarget;
 @property(nonatomic,strong) id<MTLDepthStencilState> depthOn, depthOff, depthRead;
 @property(nonatomic,strong) id<MTLTexture> white, whiteCube, offscreen, depth;
 @property(nonatomic,strong) CAMetalLayer *layer;
@@ -138,18 +139,27 @@ static NSString *const shaderSource =
  "    return base;\n"
  "}\n";
 
-static id<MTLRenderPipelineState> Pipeline(id<MTLDevice> device,id<MTLLibrary> library,MTLPixelFormat format)
+static id<MTLRenderPipelineState> Pipeline(id<MTLDevice> device,id<MTLLibrary> library,MTLPixelFormat format,RLMetalBlendMode blend)
 {
     MTLRenderPipelineDescriptor *p=[MTLRenderPipelineDescriptor new];
     p.vertexFunction=[library newFunctionWithName:@"rl_vertex"];
     p.fragmentFunction=[library newFunctionWithName:@"rl_fragment"];
     p.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
     p.colorAttachments[0].pixelFormat=format;
-    p.colorAttachments[0].blendingEnabled=YES;
+    p.colorAttachments[0].blendingEnabled=blend!=RL_METAL_BLEND_OPAQUE;
     p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
     p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     p.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;
     p.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+    if(blend==RL_METAL_BLEND_ADDITIVE){
+        p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOne;
+        p.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOne;
+    }else if(blend==RL_METAL_BLEND_EXPOSURE){
+        p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorDestinationColor;
+        p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOne;
+        p.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorZero;
+        p.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOne;
+    }
     NSError *error=nil;
     id<MTLRenderPipelineState> result=[device newRenderPipelineStateWithDescriptor:p error:&error];
     if(!result) NSLog(@"raylib Metal pipeline: %@",error);
@@ -208,8 +218,14 @@ RLMetalContext rlMetalCreate(void)
         NSError *error=nil;
         id<MTLLibrary> lib=[c.device newLibraryWithSource:shaderSource options:nil error:&error];
         if(!lib){NSLog(@"raylib Metal shader: %@",error);return NULL;}
-        c.rgbaPipeline=Pipeline(c.device,lib,MTLPixelFormatRGBA8Unorm);
-        c.bgraPipeline=Pipeline(c.device,lib,MTLPixelFormatBGRA8Unorm);
+        NSMutableArray<id<MTLRenderPipelineState>> *rgba=[NSMutableArray array],*bgra=[NSMutableArray array];
+        for(int i=RL_METAL_BLEND_ALPHA;i<=RL_METAL_BLEND_EXPOSURE;i++){
+            id<MTLRenderPipelineState> a=Pipeline(c.device,lib,MTLPixelFormatRGBA8Unorm,(RLMetalBlendMode)i);
+            id<MTLRenderPipelineState> b=Pipeline(c.device,lib,MTLPixelFormatBGRA8Unorm,(RLMetalBlendMode)i);
+            if(!a||!b)return NULL;
+            [rgba addObject:a];[bgra addObject:b];
+        }
+        c.rgbaPipelines=rgba;c.bgraPipelines=bgra;
         MTLDepthStencilDescriptor *d=[MTLDepthStencilDescriptor new];
         d.depthCompareFunction=MTLCompareFunctionLessEqual; d.depthWriteEnabled=YES;
         c.depthOn=[c.device newDepthStencilStateWithDescriptor:d];
@@ -220,7 +236,7 @@ RLMetalContext rlMetalCreate(void)
         const uint8_t white[]={255,255,255,255};
         c.white=Upload(c,1,1,white);
         uint8_t cubeWhite[24];memset(cubeWhite,255,sizeof(cubeWhite));c.whiteCube=UploadCube(c,1,cubeWhite);
-        if(!c.queue||!c.rgbaPipeline||!c.bgraPipeline||!c.depthOn||!c.depthOff||!c.depthRead||!c.white||!c.whiteCube)return NULL;
+        if(!c.queue||!c.rgbaPipelines||!c.bgraPipelines||!c.depthOn||!c.depthOff||!c.depthRead||!c.white||!c.whiteCube)return NULL;
         return (__bridge_retained void *)c;
     }
 }
@@ -283,7 +299,8 @@ static bool Begin(BennoMetalContext *c,id<MTLTexture> color,const float *clear)
     if(!c.command)c.command=[c.queue commandBuffer];
     c.encoder=[c.command renderCommandEncoderWithDescriptor:p];
     if(!c.encoder){c.command=nil;return false;}
-    [c.encoder setRenderPipelineState:color.pixelFormat==MTLPixelFormatRGBA8Unorm?c.rgbaPipeline:c.bgraPipeline];
+    c.rgbaTarget=color.pixelFormat==MTLPixelFormatRGBA8Unorm;
+    [c.encoder setRenderPipelineState:(c.rgbaTarget?c.rgbaPipelines:c.bgraPipelines)[RL_METAL_BLEND_ALPHA]];
     [c.encoder setViewport:(MTLViewport){0,0,color.width,color.height,0,1}];
     return true;
 }
@@ -394,6 +411,9 @@ bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture text
         [c.encoder setScissorRect:(MTLScissorRect){0,0,width,height}];
         [c.encoder setDepthStencilState:c.depthOff];
     }
+    RLMetalBlendMode blend=state?state->blend:RL_METAL_BLEND_ALPHA;
+    if(blend<RL_METAL_BLEND_ALPHA||blend>RL_METAL_BLEND_EXPOSURE)return false;
+    [c.encoder setRenderPipelineState:(c.rgbaTarget?c.rgbaPipelines:c.bgraPipelines)[blend]];
     [c.encoder setVertexBuffer:m.vertices offset:0 atIndex:0];
     [c.encoder setVertexBytes:mvp?mvp:identity length:sizeof(identity) atIndex:1];
     [c.encoder setVertexBytes:state?state->tint:white length:sizeof(white) atIndex:2];

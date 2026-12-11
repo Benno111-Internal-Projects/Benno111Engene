@@ -379,7 +379,16 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void rlSetBlendMode(int mode)
 {]==] [==[void rlSetBlendMode(int mode)
 {
-    if (rlMetalSceneActive()) { if(RLGL.State.currentBlendMode!=mode){rlDrawRenderBatch(RLGL.currentBatch);RLGL.State.currentBlendMode=mode;rlMetalSceneBlendMode(mode);}return; }
+    if (rlMetalSceneActive()) { if(RLGL.State.currentBlendMode!=mode||RLGL.State.glCustomBlendModeModified){
+        rlDrawRenderBatch(RLGL.currentBatch);
+        RLGL.State.currentBlendMode=mode;
+        int nativeMode=mode;
+        if(mode==RL_BLEND_CUSTOM_SEPARATE&&
+            (RLGL.State.glBlendSrcFactorRGB!=RL_DST_COLOR||RLGL.State.glBlendDestFactorRGB!=RL_ONE||
+             RLGL.State.glBlendSrcFactorAlpha!=RL_ZERO||RLGL.State.glBlendDestFactorAlpha!=RL_ONE||
+             RLGL.State.glBlendEquationRGB!=RL_FUNC_ADD||RLGL.State.glBlendEquationAlpha!=RL_FUNC_ADD))nativeMode=-1;
+        rlMetalSceneBlendMode(nativeMode);RLGL.State.glCustomBlendModeModified=false;
+    }return; }
 ]==])
     benno_metal_replace(source [==[unsigned int rlLoadTexture(const void *data, int width, int height, int format, int mipmapCount)
 {]==] [==[unsigned int rlLoadTexture(const void *data, int width, int height, int format, int mipmapCount)

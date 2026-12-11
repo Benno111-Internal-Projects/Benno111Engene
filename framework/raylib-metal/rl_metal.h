@@ -51,11 +51,15 @@ bool rlMetalDraw(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture textur
                  size_t first, size_t count, const float *mvp, bool depth);
 /* Native draw state for the shared raylib submission path. Coordinates use
    Metal's top-left framebuffer origin. */
+typedef enum RLMetalBlendMode {
+    RL_METAL_BLEND_ALPHA,RL_METAL_BLEND_OPAQUE,RL_METAL_BLEND_ADDITIVE,RL_METAL_BLEND_EXPOSURE
+} RLMetalBlendMode;
 typedef struct RLMetalSceneDrawState {
     float tint[4];
     int viewport[4], scissor[4];
     bool depthTest, depthWrite, lines, scissorEnabled;
     RLMetalLighting lighting;
+    RLMetalBlendMode blend;
     RLMetalTexture secondary, tertiary, cubemap;
 } RLMetalSceneDrawState;
 bool rlMetalDrawScene(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture texture,

@@ -526,7 +526,7 @@ static bool ResolveAttribute(unsigned index,SceneAttribute *out,bool required)
 static bool CanDraw(SceneShader *s)
 {
     if(!s||s->kind==SCENE_UNSUPPORTED||!colorEnabled||boundFramebuffer||!owner||failed||
-       blendMode!=RL_BLEND_ALPHA||!blendEnabled){rlMetalSceneSkip();return false;}
+       (blendEnabled&&blendMode!=RL_BLEND_ALPHA&&blendMode!=RL_BLEND_ADDITIVE&&blendMode!=RL_BLEND_CUSTOM_SEPARATE)){rlMetalSceneSkip();return false;}
     return true;
 }
 static void Submit(RLMetalMesh mesh,bool cached,size_t count,bool lines,SceneShader *s,unsigned texture,const float *mvp,const float tint[4])
@@ -545,6 +545,7 @@ static void Submit(RLMetalMesh mesh,bool cached,size_t count,bool lines,SceneSha
         RLMetalSceneDrawState state=drawState;
         state.lines=lines;memcpy(state.tint,tint,sizeof(state.tint));
         state.lighting=s->lighting;
+        state.blend=!blendEnabled?RL_METAL_BLEND_OPAQUE:blendMode==RL_BLEND_ADDITIVE?RL_METAL_BLEND_ADDITIVE:blendMode==RL_BLEND_CUSTOM_SEPARATE?RL_METAL_BLEND_EXPOSURE:RL_METAL_BLEND_ALPHA;
         state.lighting.p[10][1]=t&&t->repeat?1:0;
         state.secondary=second&&!second->cube?second->native:NULL;
         state.tertiary=third&&!third->cube?third->native:NULL;

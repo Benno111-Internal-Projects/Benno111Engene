@@ -20,3 +20,5 @@ readback tests cover the maze ambient and full-light cases. These are native
 implementations of the known game shader contracts, not arbitrary GLSL
 translation. Render targets, mipmaps, advanced blending and deferred shading
 remain outstanding. Device validation is required.
+
+Native alpha, opaque, additive and the game's exact separate-channel iOS exposure blend are supported. Other custom modes remain unsupported.
