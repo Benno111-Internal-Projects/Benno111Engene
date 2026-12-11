@@ -1,12 +1,11 @@
 #import <UIKit/UIKit.h>
-#import <QuartzCore/CAMetalLayer.h>
-#import <QuartzCore/CATransaction.h>
 #import <QuartzCore/CAMediaTiming.h>
-#include <OpenGLES/ES2/gl.h>
 #include <SDL.h>
-#include <SDL_syswm.h>
+#include <SDL_metal.h>
 #include <stdlib.h>
 #include <string.h>
+#include "raylib.h"
+#include "rlgl.h"
 #include "rl_metal.h"
 #include "rl_metal_scene.h"
 #include "rl_metal_scene_policy.h"
@@ -34,21 +33,36 @@ typedef struct SceneKey {
 typedef struct SceneCachedMesh {
     SceneKey key;RLMetalMesh mesh;size_t bytes;uint64_t touched;
 } SceneCachedMesh;
+
+typedef enum SceneShaderKind { SCENE_DEFAULT,SCENE_MODEL,SCENE_TERRAIN,SCENE_UNSUPPORTED } SceneShaderKind;
+typedef struct SceneShader {
+    unsigned id;
+    SceneShaderKind kind;
+    float mvp[16],tint[4];
+    int textureSlot;
+    struct SceneShader *next;
+} SceneShader;
+enum { U_MVP=16,U_TINT,U_TEXTURE,U_GROUND,U_SEDIMENT,U_ROCK };
 static RLMetalContext context;
-static CAMetalLayer *layer;
 static SDL_Window *owner;
 static SceneBuffer *buffers;
 static SceneTexture *textures;
+static SceneShader *shaders;
 static SceneCachedMesh cache[CACHE_COUNT];
 static size_t shadowBytes,textureBytes,cacheBytes;
 static uint64_t revision,clockTick;
-static bool active,failed,frame;
+static unsigned nextId,boundVertex,boundIndex,boundShader,boundFramebuffer;
+static unsigned texturesBySlot[16];
+static int textureSlot,blendMode;
+static SceneAttribute attributes[16];
+static RLMetalSceneDrawState drawState;
+static bool active,failed,frame,colorEnabled,blendEnabled;
 static unsigned consecutiveMisses;
 static int width,height;
-static GLuint screenFbo;
 static float clearColor[4]={0,0,0,1};
 static RLMetalSceneStats stats,current;
 static double frameStart;
+static const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
 
 bool rlMetalSceneActive(void){return active;}
 bool rlMetalSceneFailed(void){return failed;}
@@ -81,6 +95,16 @@ static void Evict(SceneCachedMesh *entry)
     if(entry->mesh){rlMetalDestroyMesh(entry->mesh);cacheBytes-=entry->bytes;}
     memset(entry,0,sizeof(*entry));
 }
+
+static SceneShader *FindShader(unsigned id)
+{
+    for(SceneShader *s=shaders;s;s=s->next)if(s->id==id)return s;
+    return NULL;
+}
+static unsigned AllocateId(void)
+{
+    return nextId==UINT32_MAX?0:++nextId;
+}
 void rlMetalSceneStop(void)
 {
     @autoreleasepool {
@@ -88,66 +112,51 @@ void rlMetalSceneStop(void)
         context=NULL;
         while(buffers)RemoveBuffer(buffers->id);
         while(textures)RemoveTexture(textures->id);
+        while(shaders){SceneShader *s=shaders;shaders=s->next;free(s);}
         for(int i=0;i<CACHE_COUNT;i++)Evict(&cache[i]);
-        [layer removeFromSuperlayer];layer=nil;owner=NULL;
-        active=failed=frame=false;width=height=0;screenFbo=0;consecutiveMisses=0;
+        owner=NULL;
+        active=failed=frame=false;width=height=0;consecutiveMisses=0;
+        nextId=boundVertex=boundIndex=boundShader=boundFramebuffer=0;
+        revision=clockTick=0;textureSlot=0;blendMode=RL_BLEND_ALPHA;
+        memset(texturesBySlot,0,sizeof(texturesBySlot));
+        memset(attributes,0,sizeof(attributes));
+        for(int i=0;i<16;i++){attributes[i].constant[3]=1;}
+        for(int i=0;i<4;i++)attributes[3].constant[i]=1;
+        drawState=(RLMetalSceneDrawState){.tint={1,1,1,1},.depthWrite=true};
+        colorEnabled=blendEnabled=true;
         stats=(RLMetalSceneStats){0};current=(RLMetalSceneStats){0};
         clearColor[0]=clearColor[1]=clearColor[2]=0;clearColor[3]=1;
     }
 }
 bool rlMetalSceneConfigure(void)
 {
+    if(owner||![NSThread isMainThread])return false;
     rlMetalSceneStop();
-    if(![NSThread isMainThread])return false;
     context=rlMetalCreate();
     active=context!=NULL;
     return active;
 }
-bool rlMetalSceneAttach(void)
+bool rlMetalSceneAttachWindow(SDL_Window *window)
 {
-    @autoreleasepool {
-        if(!active||!context||layer||!SDL_GL_GetCurrentContext())return false;
-        SDL_Window *window=SDL_GL_GetCurrentWindow();
-        SDL_SysWMinfo info;SDL_VERSION(&info.version);
-        if(!window||!SDL_GetWindowWMInfo(window,&info)||info.subsystem!=SDL_SYSWM_UIKIT||
-           !info.info.uikit.window||!info.info.uikit.framebuffer)return false;
-        UIView *view=info.info.uikit.window.rootViewController.view;
-        if(!view||!view.layer)return false;
-        layer=[CAMetalLayer layer];
-        if(!layer||!rlMetalAttachLayer(context,(__bridge void*)layer))return false;
-        layer.opaque=YES;layer.hidden=NO;layer.zPosition=1000;
-        layer.contentsScale=view.contentScaleFactor;layer.frame=view.bounds;
-        [view.layer addSublayer:layer];
-        owner=window;screenFbo=info.info.uikit.framebuffer;
-        SDL_Log("Native Metal scene active: raylib submissions redirected; GL draw and swap disabled");
-        return true;
-    }
+    if(!active||!context||owner||!window||SDL_GL_GetCurrentContext()!=NULL)return false;
+    if(!rlMetalAttachWindow(context,window))return false;
+    owner=window;
+    SDL_Metal_GetDrawableSize(owner,&width,&height);
+    rlMetalSceneViewport(0,0,width,height);
+    SDL_Log("raylib native Metal backend initialized; no OpenGL context");
+    return true;
 }
-static bool OnScreen(void)
+void rlMetalSceneDrawableSize(SDL_Window *window,int *w,int *h)
 {
-    GLint fbo=0;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&fbo);
-    if(owner){
-        SDL_SysWMinfo info;SDL_VERSION(&info.version);
-        if(SDL_GetWindowWMInfo(owner,&info)&&info.subsystem==SDL_SYSWM_UIKIT)
-            screenFbo=info.info.uikit.framebuffer;
-    }
-    return fbo==0||(GLuint)fbo==screenFbo;
+    if(active)SDL_Metal_GetDrawableSize(window,w,h);
+    else SDL_GL_GetDrawableSize(window,w,h);
 }
 static bool EnsureFrame(void)
 {
     if(frame)return true;
     if(!owner||failed||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return false;
-    SDL_SysWMinfo info;SDL_VERSION(&info.version);
-    if(!SDL_GetWindowWMInfo(owner,&info)||info.subsystem!=SDL_SYSWM_UIKIT||!info.info.uikit.framebuffer)return false;
-    screenFbo=info.info.uikit.framebuffer;
-    UIView *view=info.info.uikit.window.rootViewController.view;
-    int w=0,h=0;SDL_GL_GetDrawableSize(owner,&w,&h);
-    if(!view||w<=0||h<=0)return false;
-    width=w;height=h;
-    [CATransaction begin];[CATransaction setDisableActions:YES];
-    if(layer.superlayer!=view.layer){[layer removeFromSuperlayer];[view.layer addSublayer:layer];}
-    layer.frame=view.bounds;layer.contentsScale=view.contentScaleFactor;layer.drawableSize=CGSizeMake(w,h);
-    [CATransaction commit];
+    SDL_Metal_GetDrawableSize(owner,&width,&height);
+    if(width<=0||height<=0)return false;
     frameStart=CACurrentMediaTime();
     frame=rlMetalBeginFrame(context,clearColor);
     return frame;
@@ -180,163 +189,198 @@ bool rlMetalScenePresent(SDL_Window *window)
         return true;
     }
 }
-void rlMetalSceneClearColor(float r,float g,float b,float a)
+
+void rlMetalSceneViewport(int x,int y,int w,int h)
 {
-    if(!active){glClearColor(r,g,b,a);return;}
-    clearColor[0]=r;clearColor[1]=g;clearColor[2]=b;clearColor[3]=a;
+    drawState.viewport[0]=x;drawState.viewport[1]=y;drawState.viewport[2]=w;drawState.viewport[3]=h;
 }
-void rlMetalSceneClear(unsigned mask)
+void rlMetalSceneGetViewport(int viewport[4]){memcpy(viewport,drawState.viewport,sizeof(drawState.viewport));}
+void rlMetalSceneClearColor(float r,float g,float b,float a){clearColor[0]=r;clearColor[1]=g;clearColor[2]=b;clearColor[3]=a;}
+void rlMetalSceneClear(void)
 {
-    if(!active){glClear(mask);return;}
-    if(!owner)return;
-    if(!OnScreen()){rlMetalSceneSkip();return;}
-    if(mask!=(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT)){rlMetalSceneSkip();return;}
+    if(boundFramebuffer){rlMetalSceneSkip();return;}
     @autoreleasepool {
         if(frame){if(!rlMetalClearFrame(context,clearColor))FailScene();}
         else EnsureFrame();
     }
 }
-void rlMetalSceneReadPixels(int x,int y,int w,int h,unsigned format,unsigned type,void *out)
+void rlMetalSceneDepthTest(bool enabled){drawState.depthTest=enabled;}
+void rlMetalSceneDepthWrite(bool enabled){drawState.depthWrite=enabled;}
+void rlMetalSceneScissorEnabled(bool enabled){drawState.scissorEnabled=enabled;}
+void rlMetalSceneScissor(int x,int y,int w,int h){drawState.scissor[0]=x;drawState.scissor[1]=y;drawState.scissor[2]=w;drawState.scissor[3]=h;}
+void rlMetalSceneColorMask(bool r,bool g,bool b,bool a){colorEnabled=r&&g&&b&&a;}
+void rlMetalSceneBlendMode(int mode){blendMode=mode;}
+void rlMetalSceneBlendEnabled(bool enabled){blendEnabled=enabled;}
+void rlMetalSceneFramebuffer(unsigned id){boundFramebuffer=id;}
+unsigned rlMetalSceneGetFramebuffer(void){return boundFramebuffer;}
+unsigned rlMetalSceneLoadBuffer(const void *data,int size,bool dynamic)
 {
-    if(!active){glReadPixels(x,y,w,h,format,type,out);return;}
-    size_t bytes=MetalScenePixelBytes(w,h);
-    if(bytes&&out&&format==GL_RGBA&&type==GL_UNSIGNED_BYTE)memset(out,0,bytes);
-    rlMetalSceneSkip();
-}
-static unsigned BoundBuffer(unsigned target)
-{
-    GLint id=0;
-    if(target==GL_ARRAY_BUFFER)glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&id);
-    else if(target==GL_ELEMENT_ARRAY_BUFFER)glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&id);
-    return (unsigned)id;
-}
-void rlMetalSceneBufferData(unsigned target,ptrdiff_t size,const void *data,unsigned usage)
-{
-    glBufferData(target,size,data,usage);
-    if(!active)return;
-    unsigned id=BoundBuffer(target);
-    if(!id)return;
-    RemoveBuffer(id);
-    if(size<=0||(size_t)size>maxShadow-shadowBytes){rlMetalSceneSkip();return;}
+    if(size<=0||(size_t)size>maxShadow-shadowBytes){rlMetalSceneSkip();return 0;}
     SceneBuffer *b=calloc(1,sizeof(*b));
-    if(!b){rlMetalSceneSkip();return;}
+    if(!b)return 0;
     b->data=calloc(1,(size_t)size);
-    if(!b->data){free(b);rlMetalSceneSkip();return;}
+    b->id=AllocateId();
+    if(!b->data||!b->id){free(b->data);free(b);return 0;}
     if(data)memcpy(b->data,data,(size_t)size);
-    b->id=id;b->bytes=(size_t)size;b->revision=++revision;b->dynamic=usage!=GL_STATIC_DRAW;
+    b->bytes=(size_t)size;b->revision=++revision;b->dynamic=dynamic;
     b->next=buffers;buffers=b;shadowBytes+=b->bytes;
+    return b->id;
 }
-void rlMetalSceneBufferSubData(unsigned target,ptrdiff_t offset,ptrdiff_t size,const void *data)
+void rlMetalSceneUpdateBuffer(unsigned id,const void *data,int size,int offset)
 {
-    glBufferSubData(target,offset,size,data);
-    if(!active||!size)return;
-    SceneBuffer *b=FindBuffer(BoundBuffer(target));
+    if(!size)return;
+    SceneBuffer *b=FindBuffer(id);
     if(!b||!data||offset<0||size<0||!MetalSceneRange(b->bytes,(size_t)offset,(size_t)size)){rlMetalSceneSkip();return;}
     memcpy(b->data+offset,data,(size_t)size);b->revision=++revision;b->dynamic=true;
 }
-void rlMetalSceneDeleteBuffers(int count,const unsigned *ids)
+void rlMetalSceneDeleteBuffer(unsigned id)
 {
-    if(active&&ids)for(int i=0;i<count;i++)RemoveBuffer(ids[i]);
-    glDeleteBuffers(count,ids);
+    RemoveBuffer(id);
+    if(boundVertex==id)boundVertex=0;
+    if(boundIndex==id)boundIndex=0;
+    for(int i=0;i<16;i++)if(attributes[i].buffer==id){attributes[i].buffer=0;attributes[i].enabled=false;}
 }
-static unsigned BoundTexture(void)
+void rlMetalSceneBindBuffer(unsigned id,bool element){if(element)boundIndex=id;else boundVertex=id;}
+void rlMetalSceneAttribute(unsigned index,int count,int type,bool normalized,int stride,int offset)
 {
-    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);return (unsigned)id;
+    if(index>=16||count<1||count>4||stride<0||offset<0)return;
+    SceneAttribute *a=&attributes[index];
+    unsigned element=type==RL_FLOAT?4:type==RL_UNSIGNED_BYTE?1:0;
+    if(!element){a->buffer=0;a->enabled=false;rlMetalSceneSkip();return;}
+    a->buffer=boundVertex;a->size=count;a->type=(unsigned)type;a->normalized=normalized;
+    a->stride=stride?(size_t)stride:(size_t)count*element;a->offset=(size_t)offset;
 }
-static bool PixelFormat(unsigned format,unsigned type,MetalScenePixelFormat *out)
+void rlMetalSceneAttributeEnabled(unsigned index,bool enabled){if(index<16)attributes[index].enabled=enabled;}
+void rlMetalSceneAttributeDefault(int index,const void *data,int count)
 {
-    if(type==GL_UNSIGNED_BYTE){
-        switch(format){
-            case GL_RGBA:*out=SCENE_RGBA;return true;
-            case GL_RGB:*out=SCENE_RGB;return true;
-            case GL_LUMINANCE_ALPHA:*out=SCENE_LA;return true;
-            case GL_LUMINANCE:*out=SCENE_L;return true;
-            case GL_ALPHA:*out=SCENE_A;return true;
-            default:return false;
-        }
+    if(index<0||index>=16||!data||count<1||count>4)return;
+    SceneAttribute *a=&attributes[index];
+    memset(a->constant,0,sizeof(a->constant));a->constant[3]=1;
+    memcpy(a->constant,data,(size_t)count*sizeof(float));
+}
+static bool PixelFormat(int format,MetalScenePixelFormat *out)
+{
+    switch(format){
+        case RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:*out=SCENE_RGBA;return true;
+        case RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8:*out=SCENE_RGB;return true;
+        case RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA:*out=SCENE_LA;return true;
+        case RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE:*out=SCENE_L;return true;
+        case RL_PIXELFORMAT_UNCOMPRESSED_R5G6B5:*out=SCENE_RGB565;return true;
+        case RL_PIXELFORMAT_UNCOMPRESSED_R5G5B5A1:*out=SCENE_RGBA5551;return true;
+        case RL_PIXELFORMAT_UNCOMPRESSED_R4G4B4A4:*out=SCENE_RGBA4444;return true;
+        default:return false;
     }
-    if(type==GL_UNSIGNED_SHORT_5_6_5&&format==GL_RGB){*out=SCENE_RGB565;return true;}
-    if(type==GL_UNSIGNED_SHORT_5_5_5_1&&format==GL_RGBA){*out=SCENE_RGBA5551;return true;}
-    if(type==GL_UNSIGNED_SHORT_4_4_4_4&&format==GL_RGBA){*out=SCENE_RGBA4444;return true;}
-    return false;
 }
-static void CaptureTexture(unsigned id,int w,int h,unsigned format,unsigned type,const void *data)
+static RLMetalTexture CreateTexture(const void *data,int w,int h,int format)
 {
-    RemoveTexture(id);
     size_t bytes=MetalScenePixelBytes(w,h);
     MetalScenePixelFormat f;
-    if(!id||!data||!bytes||bytes>maxTextures-textureBytes||!PixelFormat(format,type,&f)){rlMetalSceneSkip();return;}
+    if(!data||!bytes||!PixelFormat(format,&f))return NULL;
+    if(f==SCENE_RGBA)return rlMetalCreateTexture(context,(unsigned)w,(unsigned)h,data);
     uint8_t *rgba=malloc(bytes);
-    if(!rgba){rlMetalSceneSkip();return;}
+    if(!rgba)return NULL;
     unsigned pixel=MetalScenePixelStride(f);
-    GLint alignment=1;glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
-    if(alignment!=1&&alignment!=2&&alignment!=4&&alignment!=8)alignment=1;
-    size_t stride=((size_t)w*pixel+(size_t)alignment-1)&~((size_t)alignment-1);
-    const uint8_t *src=data;
-    for(int y=0;y<h;y++)for(int x=0;x<w;x++)
-        MetalSceneDecodePixel(f,src+(size_t)y*stride+(size_t)x*pixel,rgba+((size_t)y*w+x)*4);
-    RLMetalTexture native=rlMetalCreateTexture(context,(unsigned)w,(unsigned)h,rgba);
-    free(rgba);
-    if(!native){rlMetalSceneSkip();return;}
+    for(size_t i=0;i<(size_t)w*h;i++)MetalSceneDecodePixel(f,(const uint8_t*)data+i*pixel,rgba+i*4);
+    RLMetalTexture t=rlMetalCreateTexture(context,(unsigned)w,(unsigned)h,rgba);
+    free(rgba);return t;
+}
+unsigned rlMetalSceneLoadTexture(const void *data,int w,int h,int format)
+{
+    size_t bytes=MetalScenePixelBytes(w,h);
+    if(!bytes||bytes>maxTextures-textureBytes){rlMetalSceneSkip();return 0;}
+    RLMetalTexture native=CreateTexture(data,w,h,format);
+    if(!native){rlMetalSceneSkip();return 0;}
     SceneTexture *t=calloc(1,sizeof(*t));
-    if(!t){rlMetalDestroyTexture(native);rlMetalSceneSkip();return;}
+    unsigned id=AllocateId();
+    if(!t||!id){free(t);rlMetalDestroyTexture(native);return 0;}
     t->id=id;t->w=w;t->h=h;t->bytes=bytes;t->native=native;t->next=textures;textures=t;textureBytes+=bytes;
+    return id;
 }
-void rlMetalSceneTexImage2D(unsigned target,int level,int internal,int w,int h,int border,unsigned format,unsigned type,const void *data)
+void rlMetalSceneUpdateTexture(unsigned id,int x,int y,int w,int h,int format,const void *data)
 {
-    glTexImage2D(target,level,internal,w,h,border,format,type,data);
-    if(active&&target==GL_TEXTURE_2D&&level==0)CaptureTexture(BoundTexture(),w,h,format,type,data);
+    SceneTexture *t=FindTexture(id);
+    if(!t||x||y||w!=t->w||h!=t->h){rlMetalSceneSkip();return;}
+    RLMetalTexture native=CreateTexture(data,w,h,format);
+    if(!native){rlMetalSceneSkip();return;}
+    rlMetalDestroyTexture(t->native);t->native=native;
 }
-void rlMetalSceneTexSubImage2D(unsigned target,int level,int x,int y,int w,int h,unsigned format,unsigned type,const void *data)
+void rlMetalSceneDeleteTexture(unsigned id)
 {
-    glTexSubImage2D(target,level,x,y,w,h,format,type,data);
-    if(!active||target!=GL_TEXTURE_2D||level!=0)return;
-    unsigned id=BoundTexture();SceneTexture *t=FindTexture(id);
-    if(t&&x==0&&y==0&&w==t->w&&h==t->h)CaptureTexture(id,w,h,format,type,data);
-    else{RemoveTexture(id);rlMetalSceneSkip();}
+    RemoveTexture(id);
+    for(int i=0;i<16;i++)if(texturesBySlot[i]==id)texturesBySlot[i]=0;
 }
-void rlMetalSceneDeleteTextures(int count,const unsigned *ids)
+void rlMetalSceneTextureSlot(int slot){textureSlot=slot>=0&&slot<16?slot:-1;}
+void rlMetalSceneBindTexture(unsigned id){if(textureSlot>=0)texturesBySlot[textureSlot]=id;}
+// Raylib shader handles describe Metal programs. Arbitrary GLSL is not
+// executed; recognized model/terrain contracts use the native base pipeline.
+unsigned rlMetalSceneLoadShader(const char *vs,const char *fs)
 {
-    if(active&&ids)for(int i=0;i<count;i++)RemoveTexture(ids[i]);
-    glDeleteTextures(count,ids);
+    SceneShader *s=calloc(1,sizeof(*s));
+    if(!s)return 0;
+    s->id=AllocateId();
+    if(!s->id){free(s);return 0;}
+    if(!vs&&!fs)s->kind=SCENE_DEFAULT;
+    else if(vs&&fs&&strstr(vs,"mvp")&&strstr(fs,"uniform sampler2D ground"))s->kind=SCENE_TERRAIN;
+    else if(vs&&fs&&strstr(vs,"mvp")&&strstr(fs,"lightDirection")&&strstr(fs,"texture0"))s->kind=SCENE_MODEL;
+    else s->kind=SCENE_UNSUPPORTED;
+    memcpy(s->mvp,identity,sizeof(identity));
+    for(int i=0;i<4;i++)s->tint[i]=1;
+    s->next=shaders;shaders=s;
+    if(s->kind==SCENE_UNSUPPORTED)SDL_Log("raylib Metal: unsupported shader descriptor; draws will be omitted");
+    return s->id;
 }
-static bool ReadAttribute(GLint program,const char *name,SceneAttribute *out,bool required)
+void rlMetalSceneDeleteShader(unsigned id)
 {
-    memset(out,0,sizeof(*out));
-    out->constant[0]=out->constant[1]=out->constant[2]=out->constant[3]=1;
-    GLint loc=glGetAttribLocation(program,name);
-    if(loc<0)return !required;
-    GLint enabled=0;glGetVertexAttribiv((GLuint)loc,GL_VERTEX_ATTRIB_ARRAY_ENABLED,&enabled);
-    if(!enabled){
-        if(required)return false;
-        glGetVertexAttribfv((GLuint)loc,GL_CURRENT_VERTEX_ATTRIB,out->constant);
-        return true;
+    for(SceneShader **p=&shaders;*p;p=&(*p)->next)if((*p)->id==id){
+        SceneShader *s=*p;*p=s->next;free(s);break;
     }
-    GLint buffer=0,stride=0,type=0,size=0,normalized=0;void *offset=NULL;
-    glGetVertexAttribiv((GLuint)loc,GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,&buffer);
-    glGetVertexAttribiv((GLuint)loc,GL_VERTEX_ATTRIB_ARRAY_STRIDE,&stride);
-    glGetVertexAttribiv((GLuint)loc,GL_VERTEX_ATTRIB_ARRAY_TYPE,&type);
-    glGetVertexAttribiv((GLuint)loc,GL_VERTEX_ATTRIB_ARRAY_SIZE,&size);
-    glGetVertexAttribiv((GLuint)loc,GL_VERTEX_ATTRIB_ARRAY_NORMALIZED,&normalized);
-    glGetVertexAttribPointerv((GLuint)loc,GL_VERTEX_ATTRIB_ARRAY_POINTER,&offset);
-    SceneBuffer *b=FindBuffer((unsigned)buffer);
-    unsigned element=type==GL_FLOAT?4:type==GL_UNSIGNED_BYTE?1:0;
-    if(!b||!element||size<1||size>4||stride<0)return false;
-    out->enabled=true;out->buffer=(unsigned)buffer;out->type=(unsigned)type;out->size=size;
-    out->offset=(uintptr_t)offset;out->stride=stride?(size_t)stride:(size_t)size*element;
-    out->normalized=normalized!=0;out->revision=b->revision;
-    return true;
+    if(boundShader==id)boundShader=0;
+}
+int rlMetalSceneUniformLocation(unsigned id,const char *name)
+{
+    SceneShader *s=FindShader(id);
+    if(!s||!name)return -1;
+    if(!strcmp(name,"mvp"))return U_MVP;
+    if(!strcmp(name,"colDiffuse")&&s->kind!=SCENE_UNSUPPORTED)return U_TINT;
+    if(!strcmp(name,"texture0")&&(s->kind==SCENE_DEFAULT||s->kind==SCENE_MODEL))return U_TEXTURE;
+    // Terrain keeps declared material slots for callers; native base pass is untextured.
+    if(s->kind==SCENE_TERRAIN){
+        if(!strcmp(name,"ground"))return U_GROUND;
+        if(!strcmp(name,"sediment"))return U_SEDIMENT;
+        if(!strcmp(name,"rock"))return U_ROCK;
+    }
+    return -1;
+}
+int rlMetalSceneAttributeLocation(unsigned id,const char *name)
+{
+    if(!FindShader(id)||!name)return -1;
+    const char *names[]={"vertexPosition","vertexTexCoord","vertexNormal","vertexColor","vertexTangent","vertexTexCoord2"};
+    for(int i=0;i<6;i++)if(!strcmp(name,names[i]))return i;
+    return -1;
+}
+void rlMetalSceneBindShader(unsigned id){boundShader=id;}
+void rlMetalSceneUniform(int loc,const void *data,int type,int count)
+{
+    SceneShader *s=FindShader(boundShader);
+    if(!s||!data||count<=0||loc<0)return;
+    if(loc==U_TINT&&type==RL_SHADER_UNIFORM_VEC4)memcpy(s->tint,data,sizeof(s->tint));
+    else if(loc==U_TEXTURE&&(type==RL_SHADER_UNIFORM_INT||type==RL_SHADER_UNIFORM_SAMPLER2D))memcpy(&s->textureSlot,data,sizeof(int));
+}
+void rlMetalSceneMatrix(int loc,const float *m)
+{
+    SceneShader *s=FindShader(boundShader);
+    if(s&&m&&loc==U_MVP)memcpy(s->mvp,m,sizeof(s->mvp));
 }
 static bool AttributeValue(const SceneAttribute *a,size_t index,float *out,int components)
 {
     for(int i=0;i<components;i++)out[i]=a->enabled?(i==3?1:0):a->constant[i];
     if(!a->enabled)return true;
     SceneBuffer *b=FindBuffer(a->buffer);
-    size_t element=a->type==GL_FLOAT?4:1;
+    size_t element=a->type==RL_FLOAT?4:1;
     if(!b||!MetalSceneVertexRange(b->bytes,a->offset,a->stride,index,(size_t)a->size*element))return false;
     const uint8_t *p=b->data+a->offset+index*a->stride;
     for(int i=0;i<a->size&&i<components;i++){
-        if(a->type==GL_FLOAT)memcpy(out+i,p+i*4,4);
+        if(a->type==RL_FLOAT)memcpy(out+i,p+i*4,4);
         else out[i]=a->normalized?p[i]/255.f:(float)p[i];
     }
     return true;
@@ -391,66 +435,85 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
     }
     return mesh;
 }
-static void DrawNative(unsigned mode,int first,int count,unsigned type,const void *indices,bool indexed)
+
+static bool ResolveAttribute(unsigned index,SceneAttribute *out,bool required)
 {
-    if(count==0)return;
-    if(!owner||failed||!OnScreen()||count<0||first<0||count>MAX_INDICES||
-       (mode!=GL_TRIANGLES&&mode!=GL_LINES)||count%(mode==GL_LINES?2:3)){rlMetalSceneSkip();return;}
-    if(indexed&&(type!=GL_UNSIGNED_SHORT||!BoundBuffer(GL_ELEMENT_ARRAY_BUFFER))){rlMetalSceneSkip();return;}
-    GLint program=0;glGetIntegerv(GL_CURRENT_PROGRAM,&program);
-    if(!program){rlMetalSceneSkip();return;}
-    GLint mvpLoc=glGetUniformLocation(program,"mvp"),texLoc=glGetUniformLocation(program,"texture0");
-    bool terrain=glGetUniformLocation(program,"ground")>=0;
-    bool custom=terrain||glGetUniformLocation(program,"lightDirection")>=0;
-    if(mvpLoc<0||glGetUniformLocation(program,"waterTime")>=0||
-       glGetUniformLocation(program,"blurStep")>=0||(!terrain&&texLoc<0&&glGetAttribLocation(program,"vertexColor")<0)){
-        rlMetalSceneSkip();return;
-    }
-    SceneKey key={0};key.mode=mode;key.first=(size_t)first;key.count=(size_t)count;
-    if(indexed){
-        key.indexBuffer=BoundBuffer(GL_ELEMENT_ARRAY_BUFFER);key.indexOffset=(uintptr_t)indices;
-        SceneBuffer *b=FindBuffer(key.indexBuffer);if(!b){rlMetalSceneSkip();return;}key.indexRevision=b->revision;
-    }
-    if(!ReadAttribute(program,"vertexPosition",&key.position,true)||
-       !ReadAttribute(program,"vertexColor",&key.color,false)||
-       !ReadAttribute(program,"vertexTexCoord",&key.uv,false)){rlMetalSceneSkip();return;}
-    RLMetalTexture texture=NULL;
-    if(texLoc>=0&&!terrain){
-        GLint unit=0,old=GL_TEXTURE0;glGetUniformiv(program,texLoc,&unit);
-        if(unit<0||unit>=8){rlMetalSceneSkip();return;}
-        glGetIntegerv(GL_ACTIVE_TEXTURE,&old);glActiveTexture(GL_TEXTURE0+(unsigned)unit);
-        unsigned id=BoundTexture();glActiveTexture((unsigned)old);
-        SceneTexture *t=FindTexture(id);if(!t){rlMetalSceneSkip();return;}texture=t->native;
-    }
-    if(!EnsureFrame()){rlMetalSceneSkip();return;}
-    float mvp[16];glGetUniformfv(program,mvpLoc,mvp);
-    RLMetalSceneDrawState state={.tint={1,1,1,1},.lines=mode==GL_LINES};
-    GLint tint=glGetUniformLocation(program,"colDiffuse");
-    if(tint>=0)glGetUniformfv(program,tint,state.tint);
-    glGetIntegerv(GL_VIEWPORT,state.viewport);
-    state.viewport[1]=height-state.viewport[1]-state.viewport[3];
-    state.scissorEnabled=glIsEnabled(GL_SCISSOR_TEST)!=0;
-    if(state.scissorEnabled){glGetIntegerv(GL_SCISSOR_BOX,state.scissor);state.scissor[1]=height-state.scissor[1]-state.scissor[3];}
-    state.depthTest=glIsEnabled(GL_DEPTH_TEST)!=0;GLboolean depthWrite=GL_TRUE;
-    glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);state.depthWrite=depthWrite!=0;
-    GLboolean colorMask[4];glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
-    if(!colorMask[0]||!colorMask[1]||!colorMask[2]||!colorMask[3]){rlMetalSceneSkip();return;}
-    bool cached=false;RLMetalMesh mesh=BuildMesh(&key,&cached);
+    *out=attributes[index];
+    if(!out->enabled)return !required;
+    SceneBuffer *b=FindBuffer(out->buffer);
+    if(!b)return false;
+    out->revision=b->revision;return true;
+}
+static bool CanDraw(SceneShader *s)
+{
+    if(!s||s->kind==SCENE_UNSUPPORTED||!colorEnabled||boundFramebuffer||!owner||failed||
+       blendMode!=RL_BLEND_ALPHA||!blendEnabled){rlMetalSceneSkip();return false;}
+    return true;
+}
+static void Submit(RLMetalMesh mesh,bool cached,size_t count,bool lines,SceneShader *s,unsigned texture,const float *mvp,const float tint[4])
+{
     if(!mesh){rlMetalSceneSkip();return;}
-    bool drawn=rlMetalDrawScene(context,mesh,texture,0,(size_t)count,mvp,&state);
+    SceneTexture *t=FindTexture(texture);
+    bool drawn=false;
+    if((!texture||t)&&EnsureFrame()){
+        RLMetalSceneDrawState state=drawState;
+        state.lines=lines;memcpy(state.tint,tint,sizeof(state.tint));
+        state.viewport[1]=height-state.viewport[1]-state.viewport[3];
+        state.scissor[1]=height-state.scissor[1]-state.scissor[3];
+        drawn=rlMetalDrawScene(context,mesh,t?t->native:NULL,0,count,mvp,&state);
+    }
     if(!cached)rlMetalDestroyMesh(mesh);
     if(!drawn){rlMetalSceneSkip();return;}
     current.draws++;
-    if(custom)current.simplified++;
-    if(mode==GL_LINES)current.lines+=(size_t)count/2;else current.triangles+=(size_t)count/3;
+    if(s->kind!=SCENE_DEFAULT)current.simplified++;
+    if(lines)current.lines+=count/2;else current.triangles+=count/3;
 }
-void rlMetalSceneDrawArrays(unsigned mode,int first,int count)
+void rlMetalSceneDraw(int first,int count,const void *indices,bool indexed)
 {
-    if(!active){glDrawArrays(mode,first,count);return;}
-    @autoreleasepool {DrawNative(mode,first,count,0,NULL,false);}
+    if(!count)return;
+    SceneShader *s=FindShader(boundShader);
+    if(!CanDraw(s)||first<0||count<0||count>MAX_INDICES||count%3){rlMetalSceneSkip();return;}
+    SceneKey key={0};key.mode=RL_TRIANGLES;key.first=(size_t)first;key.count=(size_t)count;
+    if(indexed){
+        SceneBuffer *b=FindBuffer(boundIndex);
+        if(!b||(size_t)first>SIZE_MAX/2-(uintptr_t)indices/2){rlMetalSceneSkip();return;}
+        key.indexBuffer=boundIndex;key.indexOffset=(uintptr_t)indices+(size_t)first*2;key.indexRevision=b->revision;
+    }
+    if(!ResolveAttribute(0,&key.position,true)||!ResolveAttribute(1,&key.uv,false)||!ResolveAttribute(3,&key.color,false)){rlMetalSceneSkip();return;}
+    unsigned texture=0;
+    if(s->kind!=SCENE_TERRAIN){
+        if(s->textureSlot<0||s->textureSlot>=16){rlMetalSceneSkip();return;}
+        texture=texturesBySlot[s->textureSlot];
+    }
+    bool cached=false;
+    @autoreleasepool {
+        RLMetalMesh mesh=BuildMesh(&key,&cached);
+        Submit(mesh,cached,(size_t)count,false,s,texture,s->mvp,s->tint);
+    }
 }
-void rlMetalSceneDrawElements(unsigned mode,int count,unsigned type,const void *indices)
+void rlMetalSceneBatch(const float *pos,const float *uv,const unsigned char *color,int first,int count,int mode,unsigned texture,unsigned shader,const float *mvp)
 {
-    if(!active){glDrawElements(mode,count,type,indices);return;}
-    @autoreleasepool {DrawNative(mode,0,count,type,indices,true);}
+    if(!count)return;
+    SceneShader *s=FindShader(shader);
+    bool lines=mode==RL_LINES,quads=mode==RL_QUADS;
+    int group=lines?2:quads?4:3;
+    if(!CanDraw(s)||!pos||!uv||!color||first<0||count<0||count>MAX_VERTICES||
+       count%group||(mode!=RL_TRIANGLES&&!lines&&!quads)){rlMetalSceneSkip();return;}
+    RLMetalVertex *v=malloc((size_t)count*sizeof(*v));
+    size_t n=quads?(size_t)count/4*6:0;
+    uint16_t *idx=n?malloc(n*sizeof(*idx)):NULL;
+    if(!v||(n&&!idx)){free(v);free(idx);rlMetalSceneSkip();return;}
+    for(int i=0;i<count;i++){
+        size_t at=(size_t)first+i;
+        v[i]=(RLMetalVertex){{pos[at*3],pos[at*3+1],pos[at*3+2],1},
+            {color[at*4]/255.f,color[at*4+1]/255.f,color[at*4+2]/255.f,color[at*4+3]/255.f},
+            {uv[at*2],uv[at*2+1]}};
+    }
+    for(size_t i=0;i<n;i+=6){uint16_t b=(uint16_t)(i/6*4);idx[i]=b;idx[i+1]=b+1;idx[i+2]=b+2;idx[i+3]=b;idx[i+4]=b+2;idx[i+5]=b+3;}
+    @autoreleasepool {
+        RLMetalMesh mesh=rlMetalCreateMesh(context,v,(size_t)count,idx,n);
+        const float white[4]={1,1,1,1};
+        Submit(mesh,false,n?n:(size_t)count,lines,s,s->kind==SCENE_TERRAIN?0:texture,mvp,white);
+    }
+    free(v);free(idx);
 }
