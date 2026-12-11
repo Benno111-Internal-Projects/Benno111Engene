@@ -263,7 +263,7 @@ void rlMetalSceneAttributeDefault(int index,const void *data,int count)
     memset(a->constant,0,sizeof(a->constant));a->constant[3]=1;
     memcpy(a->constant,data,(size_t)count*sizeof(float));
 }
-static bool PixelFormat(int format,MetalScenePixelFormat *out)
+static bool MetalSceneResolvePixelFormat(int format,MetalScenePixelFormat *out)
 {
     switch(format){
         case RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:*out=SCENE_RGBA;return true;
@@ -280,7 +280,7 @@ static RLMetalTexture CreateTexture(const void *data,int w,int h,int format)
 {
     size_t bytes=MetalScenePixelBytes(w,h);
     MetalScenePixelFormat f;
-    if(!data||!bytes||!PixelFormat(format,&f))return NULL;
+    if(!data||!bytes||!MetalSceneResolvePixelFormat(format,&f))return NULL;
     if(f==SCENE_RGBA)return rlMetalCreateTexture(context,(unsigned)w,(unsigned)h,data);
     uint8_t *rgba=malloc(bytes);
     if(!rgba)return NULL;
@@ -313,7 +313,7 @@ unsigned rlMetalSceneLoadCubemap(const void *data,int size,int format)
 {
     size_t face=MetalScenePixelBytes(size,size);
     MetalScenePixelFormat f;
-    if(!data||!face||face>(maxTextures-textureBytes)/6||!PixelFormat(format,&f)){rlMetalSceneSkip();return 0;}
+    if(!data||!face||face>(maxTextures-textureBytes)/6||!MetalSceneResolvePixelFormat(format,&f)){rlMetalSceneSkip();return 0;}
     uint8_t *rgba=malloc(face*6);
     if(!rgba)return 0;
     unsigned stride=MetalScenePixelStride(f);
