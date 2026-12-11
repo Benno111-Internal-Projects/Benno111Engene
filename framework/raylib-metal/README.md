@@ -1,16 +1,35 @@
-# Native Metal foundation for the engine-owned raylib overlay
+# Experimental native raylib Metal API
 
-This directory implements a native Metal triangle renderer, not yet a replacement for rlgl. It is compiled into the pinned raylib target on iOS, alongside the existing OpenGL ES backend; no existing raylib draw calls are redirected. The overlay avoids copying the upstream source tree and preserves the existing font security and viewport patches.
+The original pinned raylib target continues to use GLES on iOS. The independent
+`raylib-metal` target compiles the original raylib 5.5 shapes module against an
+engine-owned native Metal implementation of its rlgl calls. No upstream OpenGL
+renderer or context is used in this independent target. It is not a full
+replacement library and is not linked into the game.
 
-Implemented: SDL Metal view attachment (requires SDL_WINDOW_METAL, never an OpenGL window), drawable presentation, offscreen RGBA targets and depth, persistent immutable vertex/index buffers, RGBA textures, cached default pipelines, clip-depth conversion, alpha blending, readback and a GPU smoke test. All calls belong to the render thread; SDL view operations belong to the main thread. The window must outlive the context. The caller must provide valid buffer sizes and destroy texture/mesh handles. Dynamic geometry can currently be replaced by creating a new immutable mesh. This is not a production-ready fork.
+Supported subset: window/frame lifecycle on SDL iOS, Retina dimensions, frame
+timing, original raylib 2D shapes, triangles/quads, pixel-width lines, vertex
+colors, default unlit shader, matrix stacks, 3D camera setup, depth testing,
+RGBA8 textures and basic textured drawing. The renderer batches contiguous
+triangles with the same texture and matrices; lines currently flush the batch.
+Lines crossing the camera plane are discarded, not clipped. Only initial
+ClearBackground is supported. Dynamic meshes, text, file image loading, custom
+shaders, render texture API, lighting, full input and audio are not integrated.
+Unsupported functions are deliberately not supplied as no-op stubs.
 
-macOS GPU test:
+Build the standalone native API on macOS:
 ```sh
 cmake -S framework/raylib-metal -B build-metal
 cmake --build build-metal
 ctest --test-dir build-metal --output-on-failure
 ```
+Build the unsigned iOS sample (not the game):
+```sh
+cmake -S framework/raylib-metal -B build-ios-metal -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+cmake --build build-ios-metal --config Release --target raylib-metal-window
+```
+The iOS sample requires signing before device installation. The existing game
+engine still compiles its original Metal foundation beside GLES. The standalone
+target excludes font loading, so the existing raylib font security patch is
+not bypassed for the game.
 
-The test must run where a Metal device is available. iOS game rendering remains GLES until the following are implemented: replacement rlgl batch/matrix/state and resource interfaces, raylib SDL window creation and frame hooks, precompiled MSL variants for all game shaders, direct GL removal from engine/game, full render-target nesting and lighting, dynamic buffer rings, and device regression tests. No silent fallback or backend selection is exposed yet.
-
-References: https://github.com/libsdl-org/SDL/blob/release-2.32.10/include/SDL_metal.h ; https://developer.apple.com/documentation/quartzcore/cametallayer ; https://developer.apple.com/documentation/metal/mtlrendercommandencoder?language=objc
+Sources: raylib 5.5 src/rshapes.c and src/rlgl.h, SDL 2.32.10 SDL_metal.h.

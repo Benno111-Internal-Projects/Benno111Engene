@@ -1,12 +1,45 @@
-# Standalone native smoke test; no OpenGL, raylib, or SDL dependency.
 cmake_minimum_required(VERSION 3.24)
-project(benno_raylib_metal_smoke LANGUAGES C OBJC)
+project(benno_raylib_metal LANGUAGES C OBJC)
 if(NOT APPLE)
     message(FATAL_ERROR "Metal requires an Apple SDK")
 endif()
-add_executable(rl-metal-smoke rl_metal.m ../../tests/metal_backend_smoke.c)
-target_include_directories(rl-metal-smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_options(rl-metal-smoke PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>")
-target_link_libraries(rl-metal-smoke PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
-enable_testing()
-add_test(NAME rl-metal-smoke COMMAND rl-metal-smoke)
+include(FetchContent)
+# Headers and original shapes implementation only: upstream GL library is never configured.
+FetchContent_Declare(raylib_source
+    URL https://codeload.github.com/raysan5/raylib/tar.gz/refs/tags/5.5
+    URL_HASH SHA256=aea98ecf5bc5c5e0b789a76de0083a21a70457050ea4cc2aec7566935f5e258e
+    SOURCE_SUBDIR src/benno-no-cmake)
+FetchContent_MakeAvailable(raylib_source)
+add_library(raylib-metal STATIC rl_metal.m raylib_metal_api.c "${raylib_source_SOURCE_DIR}/src/rshapes.c")
+target_include_directories(raylib-metal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${raylib_source_SOURCE_DIR}/src")
+target_compile_features(raylib-metal PUBLIC c_std_11)
+target_compile_definitions(raylib-metal PRIVATE EXTERNAL_CONFIG_FLAGS SUPPORT_MODULE_RSHAPES SUPPORT_QUADS_DRAW_MODE)
+target_compile_options(raylib-metal PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>")
+target_link_libraries(raylib-metal PUBLIC "-framework Metal" "-framework Foundation" "-framework QuartzCore")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST OFF CACHE BOOL "" FORCE)
+    set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+    set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+    set(SDL_METAL ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(SDL2
+        URL https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.10
+        URL_HASH SHA256=03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b)
+    FetchContent_MakeAvailable(SDL2)
+    target_compile_definitions(raylib-metal PRIVATE BENNO_RLMETAL_SDL=1)
+    target_link_libraries(raylib-metal PUBLIC SDL2::SDL2 iconv)
+    add_executable(raylib-metal-window MACOSX_BUNDLE ../../tests/metal_raylib_window.c)
+    target_link_libraries(raylib-metal-window PRIVATE SDL2::SDL2main raylib-metal)
+    set_target_properties(raylib-metal-window PROPERTIES
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.benno111.raylibmetal.test
+        XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
+else()
+    enable_testing()
+    add_executable(rl-metal-smoke ../../tests/metal_backend_smoke.c)
+    target_link_libraries(rl-metal-smoke PRIVATE raylib-metal)
+    add_test(NAME rl-metal-smoke COMMAND rl-metal-smoke)
+    add_executable(rl-metal-api-test ../../tests/metal_raylib_api_test.c)
+    target_link_libraries(rl-metal-api-test PRIVATE raylib-metal)
+    add_test(NAME rl-metal-api-test COMMAND rl-metal-api-test)
+endif()
