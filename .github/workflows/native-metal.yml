@@ -2,6 +2,7 @@ name: Native Metal API
 on:
   push:
     paths:
+      - 'CMakeLists.txt'
       - 'framework/raylib-metal/**'
       - 'tests/metal_*.c'
       - '.github/workflows/native-metal.yml'
@@ -13,15 +14,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S framework/raylib-metal -B build-metal -DCMAKE_BUILD_TYPE=Release
+      - run: cmake -S . -B build-metal -DBENNO111_BUILD_METAL_API=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-metal --parallel
-      - name: Run GPU tests if Metal is available
-        run: |
-          if system_profiler SPDisplaysDataType | grep -q 'Metal Support'; then
-            ctest --test-dir build-metal --output-on-failure
-          else
-            echo "::warning::No Metal GPU exposed to runner; runtime tests not executed"
-          fi
+      - name: Run GPU tests (explicitly skipped only when no Metal device exists)
+        run: ctest --test-dir build-metal --output-on-failure
       - name: Compile native iOS window sample
         run: |
           cmake -S framework/raylib-metal -B build-ios-metal -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO

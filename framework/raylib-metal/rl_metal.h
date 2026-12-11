@@ -16,6 +16,7 @@ struct SDL_Window;
 typedef struct RLMetalVertex {
     float position[4], color[4], uv[2];
 } RLMetalVertex;
+bool rlMetalDeviceAvailable(void);
 RLMetalContext rlMetalCreate(void);
 void rlMetalDestroy(RLMetalContext context);
 bool rlMetalAttachWindow(RLMetalContext context, struct SDL_Window *window);

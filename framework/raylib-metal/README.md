@@ -18,7 +18,7 @@ Unsupported functions are deliberately not supplied as no-op stubs.
 
 Build the standalone native API on macOS:
 ```sh
-cmake -S framework/raylib-metal -B build-metal
+cmake -S . -B build-metal -DBENNO111_BUILD_METAL_API=ON
 cmake --build build-metal
 ctest --test-dir build-metal --output-on-failure
 ```

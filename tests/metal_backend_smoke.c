@@ -4,6 +4,7 @@
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"failed: %s (%d)\n",#x,__LINE__);return 1;} } while(0)
 int main(void)
 {
+    if(!rlMetalDeviceAvailable()){fprintf(stderr,"Metal device unavailable\n");return 77;}
     RLMetalContext c=rlMetalCreate();
     CHECK(c);
     const RLMetalVertex v[]={{{-.8f,-.8f,0,1},{1,1,1,1},{0,0}},

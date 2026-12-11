@@ -80,6 +80,10 @@ static id<MTLTexture> Upload(BennoMetalContext *c,unsigned w,unsigned h,const vo
     if(t) [t replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:rgba bytesPerRow:(NSUInteger)w*4];
     return t;
 }
+bool rlMetalDeviceAvailable(void)
+{
+    @autoreleasepool { return MTLCreateSystemDefaultDevice()!=nil; }
+}
 RLMetalContext rlMetalCreate(void)
 {
     @autoreleasepool {
