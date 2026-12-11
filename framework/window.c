@@ -6,6 +6,7 @@
 #include <OpenGLES/ES2/gl.h>
 #include <SDL.h>
 #include <SDL_syswm.h>
+#include "rl_metal_scene.h"
 #endif
 
 #if defined(_WIN32)
@@ -39,6 +40,21 @@ void ToggleGameFullscreen(void)
 void PrepareWindowFrame(void)
 {
 #if defined(RENDER_FRAMEWORK_IOS)
+    if(rlGetVersion()==RL_METAL){
+        int w=GetRenderWidth(),h=GetRenderHeight();
+        rlDisableFramebuffer();
+        if(w>0&&h>0){
+            rlViewport(0,0,w,h);
+            rlSetFramebufferWidth(w);rlSetFramebufferHeight(h);
+            rlMatrixMode(RL_PROJECTION);rlLoadIdentity();
+            rlOrtho(0,GetScreenWidth(),GetScreenHeight(),0,0,1);
+            rlMatrixMode(RL_MODELVIEW);
+        }
+        rlColorMask(true,true,true,true);
+        rlEnableColorBlend();rlSetBlendMode(RL_BLEND_ALPHA);
+        rlEnableDepthMask();rlDisableScissorTest();rlDisableDepthTest();
+        return;
+    }
     // UIKit presents a nonzero framebuffer and color renderbuffer. Raylib's
     // offscreen helpers can leave framebuffer 0 bound; restore the current drawable.
     SDL_Window *window = SDL_GL_GetCurrentWindow();

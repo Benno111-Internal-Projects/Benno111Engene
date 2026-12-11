@@ -50,6 +50,7 @@ static TextureCubemap LoadSky(const char *path)
 
 void DrawSky(Model sky, Vector3 cameraPosition)
 {
+    if(!sky.meshCount||!sky.meshes)return;
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling();
     rlDisableDepthMask();

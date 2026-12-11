@@ -4,6 +4,7 @@
 #include <string.h>
 #if defined(RENDER_FRAMEWORK_IOS)
 #include <OpenGLES/ES2/gl.h>
+#include "rl_metal_scene.h"
 #elif defined(RENDER_FRAMEWORK_MOBILE)
 #include <GLES2/gl2.h>
 #elif defined(__APPLE__)
@@ -28,6 +29,15 @@ static EngineRenderPass SaveDrawable(void)
 {
     EngineRenderPass state = {0};
     rlDrawRenderBatchActive();
+#if defined(RENDER_FRAMEWORK_IOS)
+    if(rlMetalSceneActive()){
+        state.framebuffer=(int)rlGetActiveFramebuffer();
+        rlMetalSceneGetViewport(state.viewport);
+        state.projection=rlGetMatrixProjection();state.modelview=rlGetMatrixModelview();
+        state.width=rlGetFramebufferWidth();state.height=rlGetFramebufferHeight();
+        return state;
+    }
+#endif
 #if defined(RENDER_FRAMEWORK_MOBILE)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &state.framebuffer);
 #else
@@ -47,6 +57,9 @@ static EngineRenderPass SaveDrawable(void)
 static void RestoreDrawable(EngineRenderPass state)
 {
     rlEnableFramebuffer((unsigned int)state.framebuffer);
+#if defined(RENDER_FRAMEWORK_IOS)
+    if(!rlMetalSceneActive())
+#endif
 #if !defined(_WIN32)
     glBindRenderbuffer(GL_RENDERBUFFER, (unsigned int)state.renderbuffer);
 #endif
@@ -58,6 +71,9 @@ static void RestoreDrawable(EngineRenderPass state)
 }
 RenderTexture2D EngineLoadRenderTarget(int width, int height)
 {
+#if defined(RENDER_FRAMEWORK_IOS)
+    if(rlMetalSceneActive()){rlMetalSceneSkip();return (RenderTexture2D){0};}
+#endif
     EngineRenderPass state = SaveDrawable();
     RenderTexture2D target = {0};
     if (width > 0 && height > 0) {
@@ -166,6 +182,13 @@ Rectangle EngineEditorToolBounds(Rectangle map, Vector2 inset, int screenWidth, 
 void EngineBeginPreview(EnginePreviewPass *pass, RenderTexture2D target, Camera3D camera, Color background, double nearPlane, double farPlane)
 {
     EngineBeginRenderTarget(&pass->render,target);
+#if defined(RENDER_FRAMEWORK_IOS)
+    if(rlMetalSceneActive()){
+        pass->nearPlane=rlGetCullDistanceNear();pass->farPlane=rlGetCullDistanceFar();
+        if(nearPlane>0&&farPlane>nearPlane)rlSetClipPlanes(nearPlane,farPlane);
+        BeginMode3D(camera);return;
+    }
+#endif
     // Offscreen 3D previews must not inherit state from transparent water,
     // menu composition, or a clipped UI. In particular glClear respects
     // both the scissor and depth write masks.
@@ -204,6 +227,9 @@ void EngineEndPreview(const EnginePreviewPass *pass)
     EndMode3D();
     rlSetClipPlanes(pass->nearPlane,pass->farPlane);
     EngineEndRenderTarget(&pass->render);
+#if defined(RENDER_FRAMEWORK_IOS)
+    if(rlMetalSceneActive())return;
+#endif
     glDepthMask(pass->depthWrite);
     glColorMask(pass->colorWrite[0],pass->colorWrite[1],pass->colorWrite[2],pass->colorWrite[3]);
     glDepthFunc((unsigned int)pass->depthFunc);

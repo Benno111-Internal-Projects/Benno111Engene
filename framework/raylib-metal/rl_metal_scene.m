@@ -476,7 +476,7 @@ void rlMetalSceneDraw(int first,int count,const void *indices,bool indexed)
     SceneKey key={0};key.mode=RL_TRIANGLES;key.first=(size_t)first;key.count=(size_t)count;
     if(indexed){
         SceneBuffer *b=FindBuffer(boundIndex);
-        if(!b||(size_t)first>SIZE_MAX/2-(uintptr_t)indices/2){rlMetalSceneSkip();return;}
+        if(!b||(size_t)first>(SIZE_MAX-(uintptr_t)indices)/2){rlMetalSceneSkip();return;}
         key.indexBuffer=boundIndex;key.indexOffset=(uintptr_t)indices+(size_t)first*2;key.indexRevision=b->revision;
     }
     if(!ResolveAttribute(0,&key.position,true)||!ResolveAttribute(1,&key.uv,false)||!ResolveAttribute(3,&key.color,false)){rlMetalSceneSkip();return;}

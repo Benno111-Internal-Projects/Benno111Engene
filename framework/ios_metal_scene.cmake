@@ -285,7 +285,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void rlEnableFramebuffer(unsigned int id)
 {]==] [==[void rlEnableFramebuffer(unsigned int id)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneFramebuffer(id?id:UINT32_MAX);return; }
+    if (rlMetalSceneActive()) { rlMetalSceneFramebuffer(id);return; }
 ]==])
     benno_metal_replace(source [==[void rlDisableFramebuffer(void)
 {]==] [==[void rlDisableFramebuffer(void)
