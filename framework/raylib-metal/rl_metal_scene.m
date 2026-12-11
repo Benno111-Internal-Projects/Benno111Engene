@@ -2,6 +2,7 @@
 #import <QuartzCore/CAMediaTiming.h>
 #include <SDL.h>
 #include <SDL_metal.h>
+#include <SDL_syswm.h>
 #include <stdlib.h>
 #include <string.h>
 #include "raylib.h"
@@ -9,6 +10,7 @@
 #include "rl_metal.h"
 #include "rl_metal_scene.h"
 #include "rl_metal_scene_policy.h"
+#include "metal_frame_gate.h"
 
 enum { CACHE_COUNT=96, MAX_VERTICES=65536, MAX_INDICES=2097152 };
 static const size_t maxShadow=128u*1024u*1024u,maxTextures=256u*1024u*1024u,maxCache=48u*1024u*1024u;
@@ -62,7 +64,7 @@ static int textureSlot,blendMode;
 static SceneAttribute attributes[16];
 static RLMetalSceneDrawState drawState;
 static bool active,failed,frame,colorEnabled,blendEnabled;
-static unsigned consecutiveMisses;
+static MetalFrameGate frameGate;
 static int width,height;
 static float clearColor[4]={0,0,0,1};
 static RLMetalSceneStats stats,current;
@@ -113,14 +115,14 @@ static unsigned AllocateId(void)
 void rlMetalSceneStop(void)
 {
     @autoreleasepool {
-        if(context)rlMetalDestroy(context);
+        if(context){rlMetalAbortFrame(context);rlMetalDestroy(context);}
         context=NULL;
         while(buffers)RemoveBuffer(buffers->id);
         while(textures)RemoveTexture(textures->id);
         while(shaders){SceneShader *s=shaders;shaders=s->next;free(s);}
         for(int i=0;i<CACHE_COUNT;i++)Evict(&cache[i]);
         owner=NULL;
-        active=failed=frame=false;width=height=0;consecutiveMisses=0;
+        active=failed=frame=false;width=height=0;frameGate=(MetalFrameGate){0};
         nextId=boundVertex=boundIndex=boundShader=boundFramebuffer=0;
         revision=clockTick=0;textureSlot=0;blendMode=RL_BLEND_ALPHA;
         memset(texturesBySlot,0,sizeof(texturesBySlot));
@@ -156,12 +158,35 @@ void rlMetalSceneDrawableSize(SDL_Window *window,int *w,int *h)
     if(active)SDL_Metal_GetDrawableSize(window,w,h);
     else SDL_GL_GetDrawableSize(window,w,h);
 }
+// A document picker (including its dismissal animation) can hide the
+// CAMetalLayer while UIApplication remains active. Never request a drawable
+// while UIKit owns the presentation.
+static bool PresentationAvailable(void)
+{
+    @autoreleasepool {
+        if(!owner||failed||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return false;
+        SDL_SysWMinfo info;SDL_VERSION(&info.version);
+        if(!SDL_GetWindowWMInfo(owner,&info)||info.subsystem!=SDL_SYSWM_UIKIT)return false;
+        UIWindow *window=info.info.uikit.window;
+        UIViewController *root=window.rootViewController;
+        if(!window||window.hidden||!root||!root.viewIfLoaded.window||root.presentedViewController||
+           root.transitionCoordinator)return false;
+        int w=0,h=0;SDL_Metal_GetDrawableSize(owner,&w,&h);
+        return w>0&&h>0;
+    }
+}
+void rlMetalScenePumpBeforeFrame(void)
+{
+    if(!active||!owner||frame)return;
+    // UIKit callbacks normally run after SwapScreenBuffer. Give the file
+    // picker and layer layout a chance to finish before nextDrawable can wait.
+    SDL_PumpEvents();
+}
 static bool EnsureFrame(void)
 {
     if(frame)return true;
-    if(!owner||failed||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return false;
+    if(frameGate.attempted||!MetalFrameCanAttempt(&frameGate,PresentationAvailable()))return false;
     SDL_Metal_GetDrawableSize(owner,&width,&height);
-    if(width<=0||height<=0)return false;
     frameStart=CACurrentMediaTime();
     frame=rlMetalBeginFrame(context,clearColor);
     return frame;
@@ -178,14 +203,20 @@ bool rlMetalScenePresent(SDL_Window *window)
     if(!active)return false;
     @autoreleasepool {
         if(failed||!owner||window!=owner)return true;
-        if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive){
-            if(frame){rlMetalEndFrame(context);frame=false;}
-            consecutiveMisses=0;current=(RLMetalSceneStats){0};return true;
+        bool available=PresentationAvailable();
+        if(!available){
+            if(frame){rlMetalAbortFrame(context);frame=false;}
+            MetalFrameFinish(&frameGate,false,false,CACurrentMediaTime());
+            current=(RLMetalSceneStats){0};return true;
         }
         bool ok=EnsureFrame();
         if(frame){ok=rlMetalEndFrame(context)&&ok;frame=false;}
-        if(!ok){if(++consecutiveMisses>=3)FailScene();return true;}
-        consecutiveMisses=0;
+        bool expired=MetalFrameFinish(&frameGate,true,ok,CACurrentMediaTime());
+        if(!ok){
+            current=(RLMetalSceneStats){0};
+            if(expired)FailScene();
+            return true;
+        }
         current.frames=stats.frames+1;current.submitMs=(CACurrentMediaTime()-frameStart)*1000.0;
         stats=current;current=(RLMetalSceneStats){0};
         if(stats.frames%120==0)SDL_Log("Metal scene: %llu draws, %llu triangles, %llu lines, %llu skipped, %llu simplified, %.2f ms CPU encode",
@@ -205,8 +236,9 @@ void rlMetalSceneClear(void)
 {
     if(boundFramebuffer){rlMetalSceneSkip();return;}
     @autoreleasepool {
-        if(frame){if(!rlMetalClearFrame(context,clearColor))FailScene();}
-        else EnsureFrame();
+        if(frame){
+            if(!rlMetalClearFrame(context,clearColor)){rlMetalAbortFrame(context);frame=false;}
+        }else EnsureFrame();
     }
 }
 void rlMetalSceneDepthTest(bool enabled){drawState.depthTest=enabled;}
@@ -527,7 +559,8 @@ static bool CanDraw(SceneShader *s)
 {
     if(!s||s->kind==SCENE_UNSUPPORTED||!colorEnabled||boundFramebuffer||!owner||failed||
        (blendEnabled&&blendMode!=RL_BLEND_ALPHA&&blendMode!=RL_BLEND_ADDITIVE&&blendMode!=RL_BLEND_CUSTOM_SEPARATE)){rlMetalSceneSkip();return false;}
-    return true;
+    // Do not allocate meshes repeatedly for a frame that cannot be presented.
+    return EnsureFrame();
 }
 static void Submit(RLMetalMesh mesh,bool cached,size_t count,bool lines,SceneShader *s,unsigned texture,const float *mvp,const float tint[4])
 {

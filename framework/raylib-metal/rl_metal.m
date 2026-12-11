@@ -25,7 +25,7 @@ _Static_assert(sizeof(RLMetalVertex) == 14*sizeof(float), "Metal vertex stride")
 @property(nonatomic,strong) id<MTLTexture> white, whiteCube, offscreen, depth;
 @property(nonatomic,strong) CAMetalLayer *layer;
 @property(nonatomic,strong) id<CAMetalDrawable> drawable;
-@property(nonatomic,strong) id<MTLCommandBuffer> command, lastOffscreen, lastSubmitted;
+@property(nonatomic,strong) id<MTLCommandBuffer> command, lastOffscreen, lastSubmitted, previousSubmitted;
 @property(nonatomic,strong) id<MTLRenderCommandEncoder> encoder;
 @property(nonatomic) struct SDL_Window *window;
 @property(nonatomic) void *view;
@@ -248,6 +248,7 @@ void rlMetalDestroy(RLMetalContext handle)
     // All submitted work uses this queue. Finish presentation before detaching
     // the CAMetalLayer or letting SDL destroy its window during a soft restart.
     [c.lastSubmitted waitUntilCompleted];
+    [c.previousSubmitted waitUntilCompleted];
     [c.lastOffscreen waitUntilCompleted];
 #ifdef BENNO_RLMETAL_SDL
     c.layer=nil;
@@ -266,6 +267,8 @@ bool rlMetalAttachWindow(RLMetalContext handle,struct SDL_Window *window)
     CAMetalLayer *layer=(__bridge CAMetalLayer *)SDL_Metal_GetLayer(view);
     if(!layer){SDL_Metal_DestroyView(view);return false;}
     layer.device=c.device; layer.pixelFormat=MTLPixelFormatBGRA8Unorm; layer.framebufferOnly=YES;
+    layer.allowsNextDrawableTimeout=YES;
+    layer.presentsWithTransaction=NO;
     c.layer=layer; c.window=window; c.view=view; return true;
 #else
     (void)handle;(void)window;return false;
@@ -280,6 +283,8 @@ bool rlMetalAttachLayer(RLMetalContext handle,void *layerHandle)
     layer.device=c.device;
     layer.pixelFormat=MTLPixelFormatBGRA8Unorm;
     layer.framebufferOnly=YES;
+    layer.allowsNextDrawableTimeout=YES;
+    layer.presentsWithTransaction=NO;
     c.layer=layer;
     return true;
 }
@@ -309,9 +314,20 @@ bool rlMetalBeginFrame(RLMetalContext handle,const float clear[4])
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
         if(!c||!c.layer||c.encoder||!clear||![NSThread isMainThread])return false;
-        if(c.lastSubmitted.status==MTLCommandBufferStatusError){
-            NSLog(@"raylib Metal command buffer: %@",c.lastSubmitted.error);return false;
+        // A command buffer interrupted by a UIKit transition must not poison
+        // every subsequent frame. Retire completed buffers before acquisition.
+        if(c.previousSubmitted&&c.previousSubmitted.status>=MTLCommandBufferStatusCompleted){
+            if(c.previousSubmitted.status==MTLCommandBufferStatusError)
+                NSLog(@"raylib Metal previous command buffer: %@",c.previousSubmitted.error);
+            c.previousSubmitted=nil;
         }
+        if(c.lastSubmitted&&c.lastSubmitted.status>=MTLCommandBufferStatusCompleted){
+            if(c.lastSubmitted.status==MTLCommandBufferStatusError)
+                NSLog(@"raylib Metal command buffer: %@",c.lastSubmitted.error);
+            c.lastSubmitted=nil;
+        }
+        // Never block the UIKit thread waiting for GPU queue capacity.
+        if(c.previousSubmitted&&c.lastSubmitted)return false;
 #ifdef BENNO_RLMETAL_SDL
         if(c.window){
             int w=0,h=0; SDL_Metal_GetDrawableSize(c.window,&w,&h);
@@ -320,7 +336,8 @@ bool rlMetalBeginFrame(RLMetalContext handle,const float clear[4])
         }
 #endif
         id<CAMetalDrawable> drawable=[c.layer nextDrawable];
-        if(!drawable||!Begin(c,drawable.texture,clear))return false;
+        if(!drawable)return false;
+        if(!Begin(c,drawable.texture,clear)){rlMetalAbortFrame(handle);return false;}
         c.drawable=drawable; c.renderingOffscreen=false;return true;
     }
 }
@@ -449,9 +466,19 @@ bool rlMetalEndFrame(RLMetalContext handle)
         [c.encoder endEncoding]; c.encoder=nil;
         if(c.drawable)[c.command presentDrawable:c.drawable];
         [c.command commit];
+        if(c.lastSubmitted)c.previousSubmitted=c.lastSubmitted;
         c.lastSubmitted=c.command;
         if(c.renderingOffscreen)c.lastOffscreen=c.command;
         c.drawable=nil; c.command=nil; c.renderingOffscreen=false;return true;
+    }
+}
+void rlMetalAbortFrame(RLMetalContext handle)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        if(!c)return;
+        if(c.encoder)[c.encoder endEncoding];
+        c.encoder=nil;c.command=nil;c.drawable=nil;c.renderingOffscreen=false;
     }
 }
 bool rlMetalReadPixels(RLMetalContext handle,void *rgba,size_t capacity)

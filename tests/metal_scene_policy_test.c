@@ -1,4 +1,5 @@
 #include "rl_metal_scene_policy.h"
+#include "metal_frame_gate.h"
 #include <stdio.h>
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"%s failed at %d\n",#x,__LINE__);return 1;} } while(0)
 int main(void)
@@ -18,5 +19,25 @@ int main(void)
     CHECK(p[0]==0&&p[1]==255&&p[2]==0&&p[3]==255);
     packed=0x1234;MetalSceneDecodePixel(SCENE_RGBA4444,(uint8_t*)&packed,p);
     CHECK(p[0]==17&&p[1]==34&&p[2]==51&&p[3]==68);
-    puts("16 native Metal scene policy checks passed");return 0;
+    MetalFrameGate gate={0};
+    CHECK(!MetalFrameCanAttempt(&gate,false));
+    CHECK(!gate.attempted);
+    CHECK(MetalFrameCanAttempt(&gate,true));
+    CHECK(!MetalFrameCanAttempt(&gate,true));
+    CHECK(!MetalFrameCanAttempt(&gate,false));
+    CHECK(!MetalFrameFinish(&gate,false,false,1));
+    CHECK(MetalFrameCanAttempt(&gate,true));
+    CHECK(!MetalFrameFinish(&gate,true,false,2));
+    CHECK(MetalFrameCanAttempt(&gate,true));
+    CHECK(!MetalFrameFinish(&gate,true,false,11.9));
+    CHECK(MetalFrameCanAttempt(&gate,true));
+    CHECK(MetalFrameFinish(&gate,true,false,12));
+    CHECK(!MetalFrameFinish(&gate,false,false,20));
+    CHECK(MetalFrameCanAttempt(&gate,true));
+    CHECK(!MetalFrameFinish(&gate,true,false,21));
+    CHECK(MetalFrameCanAttempt(&gate,true));
+    CHECK(!MetalFrameFinish(&gate,true,true,22));
+    CHECK(MetalFrameCanAttempt(&gate,true));
+    CHECK(!MetalFrameFinish(&gate,true,false,40));
+    puts("35 native Metal scene and frame lifecycle checks passed");return 0;
 }

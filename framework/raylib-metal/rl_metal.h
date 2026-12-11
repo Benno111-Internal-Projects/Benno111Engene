@@ -66,6 +66,8 @@ bool rlMetalDrawScene(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture t
                       size_t first, size_t count, const float *mvp, const RLMetalSceneDrawState *state);
 bool rlMetalClearFrame(RLMetalContext context, const float clear[4]);
 bool rlMetalEndFrame(RLMetalContext context);
+/* Release an unsubmitted drawable without presenting it. */
+void rlMetalAbortFrame(RLMetalContext context);
 /* Read the last completed offscreen pass, top-down RGBA8, tightly packed. */
 bool rlMetalReadPixels(RLMetalContext context, void *rgba, size_t capacity);
 #ifdef __cplusplus

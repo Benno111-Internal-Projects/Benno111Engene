@@ -41,6 +41,7 @@ void PrepareWindowFrame(void)
 {
 #if defined(RENDER_FRAMEWORK_IOS)
     if(rlGetVersion()==RL_METAL){
+        rlMetalScenePumpBeforeFrame();
         int w=GetRenderWidth(),h=GetRenderHeight();
         rlDisableFramebuffer();
         if(w>0&&h>0){

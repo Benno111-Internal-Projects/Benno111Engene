@@ -15,6 +15,7 @@ bool rlMetalSceneActive(void);
 bool rlMetalSceneFailed(void);
 RLMetalSceneStats rlMetalSceneGetStats(void);
 bool rlMetalScenePresent(struct SDL_Window *window);
+void rlMetalScenePumpBeforeFrame(void);
 void rlMetalSceneDrawableSize(struct SDL_Window *window,int *w,int *h);
 void rlMetalSceneGetViewport(int viewport[4]);
 void rlMetalSceneViewport(int x,int y,int w,int h);
