@@ -217,8 +217,15 @@ void EngineBeginWireLines(void)
 #if defined(RENDER_FRAMEWORK_MOBILE)
     wireMvp=MatrixMultiply(MatrixMultiply(rlGetMatrixTransform(),rlGetMatrixModelview()),rlGetMatrixProjection());
     wireInverse=MatrixInvert(wireMvp);
-    wireWidth=rlGetFramebufferWidth();
-    wireHeight=rlGetFramebufferHeight();
+    // rlgl's framebuffer dimensions can describe the default surface even
+    // while rendering into a smaller offscreen target. The render dimensions
+    // track the active raylib render texture and physical display scaling.
+    wireWidth=GetRenderWidth();
+    wireHeight=GetRenderHeight();
+    if(wireWidth<=0||wireHeight<=0){
+        wireWidth=rlGetFramebufferWidth();
+        wireHeight=rlGetFramebufferHeight();
+    }
     rlBegin(RL_TRIANGLES);
 #else
     rlBegin(RL_LINES);
