@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CATransaction.h>
+#import <QuartzCore/CAMediaTiming.h>
 #include <OpenGLES/ES2/gl.h>
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -84,6 +85,7 @@ bool rlMetalCompatStart(void)
 }
 static void Failed(const char *reason)
 {
+    overlay.hidden=YES; // Never keep a stale Metal frame over the working GL view.
     if(++failures==1)SDL_LogWarn(SDL_LOG_CATEGORY_RENDER,"Metal compatibility: %s",reason);
     if(rlMetalCompatShouldFallback(failures)){
         SDL_LogError(SDL_LOG_CATEGORY_RENDER,"Metal compatibility stopped; continuing with OpenGL ES");
@@ -108,6 +110,15 @@ void rlMetalCompatPresent(SDL_Window *window)
         UIView *view=info.info.uikit.window.rootViewController.view;
         int w=0,h=0;SDL_GL_GetDrawableSize(window,&w,&h);
         if(!view||w<=0||h<=0){overlay.hidden=YES;return;}
+        // UIKit can report new drawable dimensions before its renderbuffer
+        // has been resized. Skip that transient frame rather than read it.
+        GLint previousRenderbuffer=0,actualW=0,actualH=0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING,&previousRenderbuffer);
+        glBindRenderbuffer(GL_RENDERBUFFER,info.info.uikit.colorbuffer);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_WIDTH,&actualW);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_HEIGHT,&actualH);
+        glBindRenderbuffer(GL_RENDERBUFFER,(GLuint)previousRenderbuffer);
+        if(actualW!=w||actualH!=h){overlay.hidden=YES;return;}
         size_t bytes=rlMetalCompatPixelBytes(w,h);
         if(!bytes){Failed("unsupported drawable size");return;}
         if(bytes>capacity){
