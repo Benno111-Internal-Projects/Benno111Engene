@@ -1,3 +1,6 @@
+#if defined(RENDER_FRAMEWORK_IOS)
+#include "rl_metal_scene.h"
+#endif
 #include "tiled_deferred.h"
 #include "tiled_light_grid.h"
 #include "editor_view.h"
@@ -65,6 +68,9 @@ static bool DesktopDeferredSupported(void)
 }
 bool EngineDeferredSupported(void)
 {
+#if defined(RENDER_FRAMEWORK_IOS)
+    if(rlMetalSceneActive())return false;
+#endif
     if(DesktopDeferredSupported()) return true;
 #if defined(RENDER_FRAMEWORK_MOBILE)
     if(rlGetVersion()==RL_OPENGL_ES_20 || rlGetVersion()==RL_OPENGL_ES_30) {
