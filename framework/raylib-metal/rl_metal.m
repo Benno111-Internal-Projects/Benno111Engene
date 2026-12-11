@@ -20,7 +20,7 @@ _Static_assert(sizeof(RLMetalVertex) == 10*sizeof(float), "Metal vertex stride")
 @property(nonatomic,strong) id<MTLDevice> device;
 @property(nonatomic,strong) id<MTLCommandQueue> queue;
 @property(nonatomic,strong) id<MTLRenderPipelineState> rgbaPipeline, bgraPipeline;
-@property(nonatomic,strong) id<MTLDepthStencilState> depthOn, depthOff;
+@property(nonatomic,strong) id<MTLDepthStencilState> depthOn, depthOff, depthRead;
 @property(nonatomic,strong) id<MTLTexture> white, offscreen, depth;
 @property(nonatomic,strong) CAMetalLayer *layer;
 @property(nonatomic,strong) id<CAMetalDrawable> drawable;
@@ -38,10 +38,10 @@ static NSString *const shaderSource =
 @"#include <metal_stdlib>\n"
  "using namespace metal;\n"
  "struct Out { float4 position [[position]]; float4 color; float2 uv; };\n"
- "vertex Out rl_vertex(uint i [[vertex_id]], device const float *v [[buffer(0)]], constant float4x4 &m [[buffer(1)]]) {\n"
+ "vertex Out rl_vertex(uint i [[vertex_id]], device const float *v [[buffer(0)]], constant float4x4 &m [[buffer(1)]], constant float4 &tint [[buffer(2)]]) {\n"
  "  uint o=i*10; Out r; r.position=m*float4(v[o],v[o+1],v[o+2],v[o+3]);\n"
  "  r.position.z=(r.position.z+r.position.w)*0.5;\n"
- "  r.color=float4(v[o+4],v[o+5],v[o+6],v[o+7]); r.uv=float2(v[o+8],v[o+9]); return r; }\n"
+ "  r.color=float4(v[o+4],v[o+5],v[o+6],v[o+7])*tint; r.uv=float2(v[o+8],v[o+9]); return r; }\n"
  "fragment float4 rl_fragment(Out v [[stage_in]], texture2d<float> tex [[texture(0)]]) {\n"
  "  constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear); return v.color*tex.sample(s,v.uv); }\n";
 
@@ -99,11 +99,13 @@ RLMetalContext rlMetalCreate(void)
         MTLDepthStencilDescriptor *d=[MTLDepthStencilDescriptor new];
         d.depthCompareFunction=MTLCompareFunctionLessEqual; d.depthWriteEnabled=YES;
         c.depthOn=[c.device newDepthStencilStateWithDescriptor:d];
-        d.depthCompareFunction=MTLCompareFunctionAlways; d.depthWriteEnabled=NO;
+        d.depthWriteEnabled=NO;
+        c.depthRead=[c.device newDepthStencilStateWithDescriptor:d];
+        d.depthCompareFunction=MTLCompareFunctionAlways;
         c.depthOff=[c.device newDepthStencilStateWithDescriptor:d];
         const uint8_t white[]={255,255,255,255};
         c.white=Upload(c,1,1,white);
-        if(!c.queue||!c.rgbaPipeline||!c.bgraPipeline||!c.depthOn||!c.depthOff||!c.white)return NULL;
+        if(!c.queue||!c.rgbaPipeline||!c.bgraPipeline||!c.depthOn||!c.depthOff||!c.depthRead||!c.white)return NULL;
         return (__bridge_retained void *)c;
     }
 }
@@ -163,7 +165,7 @@ static bool Begin(BennoMetalContext *c,id<MTLTexture> color,const float *clear)
     p.colorAttachments[0].clearColor=MTLClearColorMake(clear[0],clear[1],clear[2],clear[3]);
     p.depthAttachment.texture=c.depth; p.depthAttachment.loadAction=MTLLoadActionClear;
     p.depthAttachment.storeAction=MTLStoreActionDontCare; p.depthAttachment.clearDepth=1.0;
-    c.command=[c.queue commandBuffer];
+    if(!c.command)c.command=[c.queue commandBuffer];
     c.encoder=[c.command renderCommandEncoderWithDescriptor:p];
     if(!c.encoder){c.command=nil;return false;}
     [c.encoder setRenderPipelineState:color.pixelFormat==MTLPixelFormatRGBA8Unorm?c.rgbaPipeline:c.bgraPipeline];
@@ -189,6 +191,13 @@ bool rlMetalBeginFrame(RLMetalContext handle,const float clear[4])
         if(!drawable||!Begin(c,drawable.texture,clear))return false;
         c.drawable=drawable; c.renderingOffscreen=false;return true;
     }
+}
+bool rlMetalClearFrame(RLMetalContext handle,const float clear[4])
+{
+    BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+    if(!c.encoder||!c.drawable||!clear)return false;
+    [c.encoder endEncoding];c.encoder=nil;
+    return Begin(c,c.drawable.texture,clear);
 }
 bool rlMetalBeginOffscreen(RLMetalContext handle,unsigned w,unsigned h,const float clear[4])
 {
@@ -241,20 +250,50 @@ bool rlMetalUpdateTexture(RLMetalContext handle,RLMetalTexture texture,unsigned 
         return true;
     }
 }
-bool rlMetalDraw(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture texture,size_t first,size_t count,const float *mvp,bool depth)
+bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture texture,size_t first,size_t count,const float *mvp,const RLMetalSceneDrawState *state)
 {
     BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
     BennoMetalMesh *m=(__bridge BennoMetalMesh *)mesh;
     id<MTLTexture> t=texture?(__bridge id<MTLTexture>)texture:c.white;
-    if(!c.encoder||!m||m.vertices.device!=c.device||t.device!=c.device||!count||count%3||first>m.count||count>m.count-first)return false;
+    bool lines=state&&state->lines;
+    if(!c.encoder||!m||m.vertices.device!=c.device||t.device!=c.device||!count||
+       count%(lines?2:3)||first>m.count||count>m.count-first)return false;
     static const float identity[]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
-    [c.encoder setDepthStencilState:depth?c.depthOn:c.depthOff];
+    static const float white[]={1,1,1,1};
+    NSUInteger width=c.depth.width,height=c.depth.height;
+    if(state){
+        const int *v=state->viewport;
+        if(v[2]<=0||v[3]<=0)return true;
+        [c.encoder setViewport:(MTLViewport){v[0],v[1],v[2],v[3],0,1}];
+        if(state->scissorEnabled){
+            const int *s=state->scissor;
+            int64_t x0=MAX(0,s[0]),y0=MAX(0,s[1]);
+            int64_t x1=MIN((int64_t)width,(int64_t)s[0]+s[2]);
+            int64_t y1=MIN((int64_t)height,(int64_t)s[1]+s[3]);
+            if(x1<=x0||y1<=y0)return true;
+            [c.encoder setScissorRect:(MTLScissorRect){(NSUInteger)x0,(NSUInteger)y0,(NSUInteger)(x1-x0),(NSUInteger)(y1-y0)}];
+        }else [c.encoder setScissorRect:(MTLScissorRect){0,0,width,height}];
+        [c.encoder setDepthStencilState:state->depthTest?(state->depthWrite?c.depthOn:c.depthRead):c.depthOff];
+    }else{
+        [c.encoder setViewport:(MTLViewport){0,0,width,height,0,1}];
+        [c.encoder setScissorRect:(MTLScissorRect){0,0,width,height}];
+        [c.encoder setDepthStencilState:c.depthOff];
+    }
     [c.encoder setVertexBuffer:m.vertices offset:0 atIndex:0];
     [c.encoder setVertexBytes:mvp?mvp:identity length:sizeof(identity) atIndex:1];
+    [c.encoder setVertexBytes:state?state->tint:white length:sizeof(white) atIndex:2];
     [c.encoder setFragmentTexture:t atIndex:0];
-    if(m.indices)[c.encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt16 indexBuffer:m.indices indexBufferOffset:first*sizeof(uint16_t)];
-    else [c.encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first vertexCount:count];
+    MTLPrimitiveType primitive=lines?MTLPrimitiveTypeLine:MTLPrimitiveTypeTriangle;
+    if(m.indices)[c.encoder drawIndexedPrimitives:primitive indexCount:count indexType:MTLIndexTypeUInt16 indexBuffer:m.indices indexBufferOffset:first*sizeof(uint16_t)];
+    else [c.encoder drawPrimitives:primitive vertexStart:first vertexCount:count];
     return true;
+}
+bool rlMetalDraw(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture texture,size_t first,size_t count,const float *mvp,bool depth)
+{
+    BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+    RLMetalSceneDrawState state={.tint={1,1,1,1},.viewport={0,0,(int)c.depth.width,(int)c.depth.height},
+        .depthTest=depth,.depthWrite=depth};
+    return rlMetalDrawScene(handle,mesh,texture,first,count,mvp,&state);
 }
 bool rlMetalEndFrame(RLMetalContext handle)
 {

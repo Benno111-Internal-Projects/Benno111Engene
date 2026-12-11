@@ -36,6 +36,16 @@ bool rlMetalUpdateTexture(RLMetalContext context, RLMetalTexture texture,
 /* Draw a range of triangles, in index units for indexed meshes. */
 bool rlMetalDraw(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture texture,
                  size_t first, size_t count, const float *mvp, bool depth);
+/* Native draw state for the shared raylib submission path. Coordinates use
+   Metal's top-left framebuffer origin. */
+typedef struct RLMetalSceneDrawState {
+    float tint[4];
+    int viewport[4], scissor[4];
+    bool depthTest, depthWrite, lines, scissorEnabled;
+} RLMetalSceneDrawState;
+bool rlMetalDrawScene(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture texture,
+                      size_t first, size_t count, const float *mvp, const RLMetalSceneDrawState *state);
+bool rlMetalClearFrame(RLMetalContext context, const float clear[4]);
 bool rlMetalEndFrame(RLMetalContext context);
 /* Read the last completed offscreen pass, top-down RGBA8, tightly packed. */
 bool rlMetalReadPixels(RLMetalContext context, void *rgba, size_t capacity);

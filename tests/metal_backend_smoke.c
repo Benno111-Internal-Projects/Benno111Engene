@@ -37,6 +37,15 @@ int main(void)
     CHECK(rlMetalEndFrame(c));
     CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
     CHECK(center[0]<10&&center[1]>240&&center[2]<10);
+    CHECK(rlMetalBeginOffscreen(c,64,64,blue));
+    RLMetalSceneDrawState state={.tint={.5f,.5f,.5f,1},.viewport={0,0,64,64},
+        .scissor={0,0,32,64},.scissorEnabled=true,.depthTest=true,.depthWrite=false};
+    CHECK(rlMetalDrawScene(c,m,t,0,3,NULL,&state));
+    CHECK(rlMetalEndFrame(c));
+    CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
+    const uint8_t *left=pixels+(32*64+25)*4;
+    CHECK(left[0]<10&&left[1]>115&&left[1]<140&&left[2]<10);
+    CHECK(center[2]>240);
     CHECK(rlMetalBeginOffscreen(c,17,19,blue));
     CHECK(rlMetalEndFrame(c));
     CHECK(rlMetalReadPixels(c,pixels,sizeof(pixels)));
