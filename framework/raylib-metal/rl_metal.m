@@ -24,7 +24,7 @@ _Static_assert(sizeof(RLMetalVertex) == 10*sizeof(float), "Metal vertex stride")
 @property(nonatomic,strong) id<MTLTexture> white, offscreen, depth;
 @property(nonatomic,strong) CAMetalLayer *layer;
 @property(nonatomic,strong) id<CAMetalDrawable> drawable;
-@property(nonatomic,strong) id<MTLCommandBuffer> command, lastOffscreen;
+@property(nonatomic,strong) id<MTLCommandBuffer> command, lastOffscreen, lastSubmitted;
 @property(nonatomic,strong) id<MTLRenderCommandEncoder> encoder;
 @property(nonatomic) struct SDL_Window *window;
 @property(nonatomic) void *view;
@@ -112,6 +112,9 @@ void rlMetalDestroy(RLMetalContext handle)
     if(!handle)return;
     BennoMetalContext *c=(__bridge_transfer BennoMetalContext *)handle;
     if(c.encoder)rlMetalEndFrame(handle);
+    // All submitted work uses this queue. Finish presentation before detaching
+    // the CAMetalLayer or letting SDL destroy its window during a soft restart.
+    [c.lastSubmitted waitUntilCompleted];
     [c.lastOffscreen waitUntilCompleted];
 #ifdef BENNO_RLMETAL_SDL
     c.layer=nil;
@@ -160,6 +163,9 @@ bool rlMetalBeginFrame(RLMetalContext handle,const float clear[4])
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
         if(!c||!c.layer||c.encoder||!clear||![NSThread isMainThread])return false;
+        if(c.lastSubmitted.status==MTLCommandBufferStatusError){
+            NSLog(@"raylib Metal command buffer: %@",c.lastSubmitted.error);return false;
+        }
 #ifdef BENNO_RLMETAL_SDL
         int w=0,h=0; SDL_Metal_GetDrawableSize(c.window,&w,&h);
         if(w<=0||h<=0)return false;
@@ -230,6 +236,7 @@ bool rlMetalEndFrame(RLMetalContext handle)
         [c.encoder endEncoding]; c.encoder=nil;
         if(c.drawable)[c.command presentDrawable:c.drawable];
         [c.command commit];
+        c.lastSubmitted=c.command;
         if(c.renderingOffscreen)c.lastOffscreen=c.command;
         c.drawable=nil; c.command=nil; c.renderingOffscreen=false;return true;
     }
