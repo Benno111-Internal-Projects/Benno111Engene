@@ -310,7 +310,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void rlActiveDrawBuffers(int count)
 {]==] [==[void rlActiveDrawBuffers(int count)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneSkip();return; }
+    if (rlMetalSceneActive()) { if(count!=1)rlMetalSceneSkip();return; }
 ]==])
     benno_metal_replace(source [==[void rlEnableColorBlend(void) {]==] [==[void rlEnableColorBlend(void) {
     if (rlMetalSceneActive()) { rlMetalSceneBlendEnabled(true);return; }
@@ -331,10 +331,10 @@ int rlGetVersion(void)
     if (rlMetalSceneActive()) { rlMetalSceneDepthWrite(false);return; }
 ]==])
     benno_metal_replace(source [==[void rlEnableBackfaceCulling(void) {]==] [==[void rlEnableBackfaceCulling(void) {
-    if (rlMetalSceneActive()) { return; }
+    if (rlMetalSceneActive()) { rlMetalSceneCullEnabled(true);return; }
 ]==])
     benno_metal_replace(source [==[void rlDisableBackfaceCulling(void) {]==] [==[void rlDisableBackfaceCulling(void) {
-    if (rlMetalSceneActive()) { return; }
+    if (rlMetalSceneActive()) { rlMetalSceneCullEnabled(false);return; }
 ]==])
     benno_metal_replace(source [==[void rlColorMask(bool r, bool g, bool b, bool a) {]==] [==[void rlColorMask(bool r, bool g, bool b, bool a) {
     if (rlMetalSceneActive()) { rlMetalSceneColorMask(r,g,b,a);return; }
@@ -342,7 +342,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void rlSetCullFace(int mode)
 {]==] [==[void rlSetCullFace(int mode)
 {
-    if (rlMetalSceneActive()) { return; }
+    if (rlMetalSceneActive()) { rlMetalSceneCullFace(mode);return; }
 ]==])
     benno_metal_replace(source [==[void rlEnableScissorTest(void) {]==] [==[void rlEnableScissorTest(void) {
     if (rlMetalSceneActive()) { rlMetalSceneScissorEnabled(true);return; }
@@ -352,6 +352,16 @@ int rlGetVersion(void)
 ]==])
     benno_metal_replace(source [==[void rlScissor(int x, int y, int width, int height) {]==] [==[void rlScissor(int x, int y, int width, int height) {
     if (rlMetalSceneActive()) { rlMetalSceneScissor(x,y,width,height);return; }
+]==])
+    benno_metal_replace(source [==[void rlEnableWireMode(void)
+{]==] [==[void rlEnableWireMode(void)
+{
+    if (rlMetalSceneActive()) { rlMetalSceneWireMode(true);return; }
+]==])
+    benno_metal_replace(source [==[void rlDisableWireMode(void)
+{]==] [==[void rlDisableWireMode(void)
+{
+    if (rlMetalSceneActive()) { rlMetalSceneWireMode(false);return; }
 ]==])
     benno_metal_replace(source [==[void rlSetLineWidth(float width) {]==] [==[void rlSetLineWidth(float width) {
     if (rlMetalSceneActive()) { return; }
@@ -423,7 +433,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void *rlReadTexturePixels(unsigned int id, int width, int height, int format)
 {]==] [==[void *rlReadTexturePixels(unsigned int id, int width, int height, int format)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneSkip();return NULL; }
+    if (rlMetalSceneActive()) { return rlMetalSceneReadTexture(id,width,height,format); }
 ]==])
     benno_metal_replace(source [==[unsigned char *rlReadScreenPixels(int width, int height)
 {]==] [==[unsigned char *rlReadScreenPixels(int width, int height)

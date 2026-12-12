@@ -28,6 +28,8 @@ _Static_assert(sizeof(RLMetalVertex) == 14*sizeof(float), "Metal vertex stride")
 @property(nonatomic,strong) id<MTLDevice> device;
 @property(nonatomic,strong) id<MTLCommandQueue> queue;
 @property(nonatomic,strong) NSArray<id<MTLRenderPipelineState>> *rgbaPipelines, *bgraPipelines;
+@property(nonatomic,strong) id<MTLLibrary> library;
+@property(nonatomic,strong) NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *maskedPipelines;
 @property(nonatomic) bool rgbaTarget;
 @property(nonatomic,strong) id<MTLDepthStencilState> depthOn, depthOff, depthRead;
 @property(nonatomic,strong) id<MTLTexture> white, whiteCube, offscreen, depth, screenDepth, offscreenDepth, passColor;
@@ -156,13 +158,15 @@ static NSString *const shaderSource =
  "    return base;\n"
  "}\n";
 
-static id<MTLRenderPipelineState> Pipeline(id<MTLDevice> device,id<MTLLibrary> library,MTLPixelFormat format,RLMetalBlendMode blend)
+static id<MTLRenderPipelineState> Pipeline(id<MTLDevice> device,id<MTLLibrary> library,MTLPixelFormat format,RLMetalBlendMode blend,unsigned mask)
 {
     MTLRenderPipelineDescriptor *p=[MTLRenderPipelineDescriptor new];
     p.vertexFunction=[library newFunctionWithName:@"rl_vertex"];
     p.fragmentFunction=[library newFunctionWithName:@"rl_fragment"];
     p.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
     p.colorAttachments[0].pixelFormat=format;
+    p.colorAttachments[0].writeMask=(mask&1?MTLColorWriteMaskRed:0)|(mask&2?MTLColorWriteMaskGreen:0)|
+        (mask&4?MTLColorWriteMaskBlue:0)|(mask&8?MTLColorWriteMaskAlpha:0);
     p.colorAttachments[0].blendingEnabled=blend!=RL_METAL_BLEND_OPAQUE;
     p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
     p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
@@ -251,12 +255,12 @@ RLMetalContext rlMetalCreate(void)
         if(!lib){NSLog(@"raylib Metal shader: %@",error);return NULL;}
         NSMutableArray<id<MTLRenderPipelineState>> *rgba=[NSMutableArray array],*bgra=[NSMutableArray array];
         for(int i=RL_METAL_BLEND_ALPHA;i<=RL_METAL_BLEND_PREMULTIPLY;i++){
-            id<MTLRenderPipelineState> a=Pipeline(c.device,lib,MTLPixelFormatRGBA8Unorm,(RLMetalBlendMode)i);
-            id<MTLRenderPipelineState> b=Pipeline(c.device,lib,MTLPixelFormatBGRA8Unorm,(RLMetalBlendMode)i);
+            id<MTLRenderPipelineState> a=Pipeline(c.device,lib,MTLPixelFormatRGBA8Unorm,(RLMetalBlendMode)i,15);
+            id<MTLRenderPipelineState> b=Pipeline(c.device,lib,MTLPixelFormatBGRA8Unorm,(RLMetalBlendMode)i,15);
             if(!a||!b)return NULL;
             [rgba addObject:a];[bgra addObject:b];
         }
-        c.rgbaPipelines=rgba;c.bgraPipelines=bgra;
+        c.rgbaPipelines=rgba;c.bgraPipelines=bgra;c.library=lib;c.maskedPipelines=[NSMutableDictionary dictionary];
         MTLDepthStencilDescriptor *d=[MTLDepthStencilDescriptor new];
         d.depthCompareFunction=MTLCompareFunctionLessEqual; d.depthWriteEnabled=YES;
         c.depthOn=[c.device newDepthStencilStateWithDescriptor:d];
@@ -499,13 +503,13 @@ static id<MTLBlitCommandEncoder> UploadEncoder(BennoMetalContext *c)
     if(!c.uploads)c.uploads=[c.queue commandBuffer];
     return [c.uploads blitCommandEncoder];
 }
-bool rlMetalUpdateTexture(RLMetalContext handle,RLMetalTexture texture,unsigned w,unsigned h,const void *rgba)
+bool rlMetalUpdateTextureRegion(RLMetalContext handle,RLMetalTexture texture,unsigned x,unsigned y,unsigned w,unsigned h,const void *rgba)
 {
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
         id<MTLTexture> t=(__bridge id<MTLTexture>)texture;
         if(!c||!t||!rgba||c.command||c.encoder||!w||!h||t.device!=c.device||
-           t.pixelFormat!=MTLPixelFormatRGBA8Unorm||t.width!=w||t.height!=h||
+           t.pixelFormat!=MTLPixelFormatRGBA8Unorm||x>t.width||y>t.height||w>t.width-x||h>t.height-y||
            t.storageMode==MTLStorageModeMemoryless)return false;
         NSUInteger row=(NSUInteger)w*4,pitch=(row+255)&~(NSUInteger)255;
         id<MTLBuffer> staging=[c.device newBufferWithLength:pitch*h options:MTLResourceStorageModeShared];
@@ -514,10 +518,15 @@ bool rlMetalUpdateTexture(RLMetalContext handle,RLMetalTexture texture,unsigned 
         id<MTLBlitCommandEncoder> blit=UploadEncoder(c);
         if(!blit)return false;
         [blit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:pitch sourceBytesPerImage:pitch*h sourceSize:MTLSizeMake(w,h,1)
-          toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+          toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(x,y,0)];
         if(t.mipmapLevelCount>1)[blit generateMipmapsForTexture:t];
         [blit endEncoding];return true;
     }
+}
+bool rlMetalUpdateTexture(RLMetalContext handle,RLMetalTexture texture,unsigned w,unsigned h,const void *rgba)
+{
+    id<MTLTexture> t=(__bridge id<MTLTexture>)texture;
+    return t.width==w&&t.height==h&&rlMetalUpdateTextureRegion(handle,texture,0,0,w,h,rgba);
 }
 RLMetalTexture rlMetalGenerateMipmaps(RLMetalContext handle,RLMetalTexture texture)
 {
@@ -569,7 +578,23 @@ bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture text
     }
     RLMetalBlendMode blend=state?state->blend:RL_METAL_BLEND_ALPHA;
     if(blend<RL_METAL_BLEND_ALPHA||blend>RL_METAL_BLEND_PREMULTIPLY)return false;
-    [c.encoder setRenderPipelineState:(c.rgbaTarget?c.rgbaPipelines:c.bgraPipelines)[blend]];
+    unsigned mask=state&&state->colorMaskSet?state->colorMask&15:15;
+    id<MTLRenderPipelineState> pipeline=(c.rgbaTarget?c.rgbaPipelines:c.bgraPipelines)[blend];
+    if(mask!=15){
+        RLMetalBlendMode maskedBlend=mask?blend:RL_METAL_BLEND_OPAQUE;
+        NSNumber *key=@((c.rgbaTarget?256:0)+(unsigned)maskedBlend*16+mask);
+        pipeline=c.maskedPipelines[key];
+        if(!pipeline){
+            pipeline=Pipeline(c.device,c.library,c.rgbaTarget?MTLPixelFormatRGBA8Unorm:MTLPixelFormatBGRA8Unorm,maskedBlend,mask);
+            if(!pipeline)return false;
+            c.maskedPipelines[key]=pipeline;
+        }
+    }
+    [c.encoder setRenderPipelineState:pipeline];
+    [c.encoder setFrontFacingWinding:MTLWindingCounterClockwise];
+    [c.encoder setCullMode:state&&state->cull==RL_METAL_CULL_BACK?MTLCullModeBack:
+        state&&state->cull==RL_METAL_CULL_FRONT?MTLCullModeFront:MTLCullModeNone];
+    [c.encoder setTriangleFillMode:state&&state->wireframe?MTLTriangleFillModeLines:MTLTriangleFillModeFill];
     [c.encoder setVertexBuffer:m.vertices offset:m.vertexOffset atIndex:0];
     [c.encoder setVertexBytes:mvp?mvp:identity length:sizeof(identity) atIndex:1];
     [c.encoder setVertexBytes:state?state->tint:white length:sizeof(white) atIndex:2];
@@ -639,6 +664,30 @@ bool rlMetalReadPixels(RLMetalContext handle,void *rgba,size_t capacity)
         [blit endEncoding];[cmd commit];[cmd waitUntilCompleted];
         if(cmd.status!=MTLCommandBufferStatusCompleted)return false;
         for(NSUInteger y=0;y<h;++y)memcpy((uint8_t*)rgba+y*row,(uint8_t*)buffer.contents+y*pitch,row);
+        return true;
+    }
+}
+
+bool rlMetalReadTexture(RLMetalContext handle,RLMetalTexture texture,void *rgba,size_t capacity)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        id<MTLTexture> t=(__bridge id<MTLTexture>)texture;
+        if(!c||!t||!rgba||c.command||c.encoder||t.device!=c.device||t.textureType!=MTLTextureType2D||
+           t.pixelFormat!=MTLPixelFormatRGBA8Unorm)return false;
+        NSUInteger w=t.width,h=t.height,row=w*4,pitch=(row+255)&~(NSUInteger)255;
+        if(!w||!h||capacity<row*h)return false;
+        if(c.uploads){[c.uploads commit];c.lastUpload=c.uploads;c.uploads=nil;}
+        id<MTLBuffer> buffer=[c.device newBufferWithLength:pitch*h options:MTLResourceStorageModeShared];
+        if(!buffer)return false;
+        id<MTLCommandBuffer> cmd=[c.queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+        if(!blit)return false;
+        [blit copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+          sourceSize:MTLSizeMake(w,h,1) toBuffer:buffer destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:pitch*h];
+        [blit endEncoding];[cmd commit];[cmd waitUntilCompleted];
+        if(cmd.status!=MTLCommandBufferStatusCompleted)return false;
+        for(NSUInteger y=0;y<h;y++)memcpy((uint8_t*)rgba+y*row,(uint8_t*)buffer.contents+y*pitch,row);
         return true;
     }
 }

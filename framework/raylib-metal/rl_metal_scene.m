@@ -68,7 +68,8 @@ static unsigned texturesBySlot[16];
 static int textureSlot,blendMode;
 static SceneAttribute attributes[16];
 static RLMetalSceneDrawState drawState;
-static bool active,failed,frame,colorEnabled,blendEnabled;
+static bool active,failed,frame,blendEnabled,cullEnabled;
+static RLMetalCullMode cullFace;
 static MetalFrameGate frameGate;
 static int width,height;
 static float clearColor[4]={0,0,0,1};
@@ -148,7 +149,8 @@ void rlMetalSceneStop(void)
         for(int i=0;i<4;i++)attributes[3].constant[i]=1;
         attributes[2].constant[1]=1;
         drawState=(RLMetalSceneDrawState){.tint={1,1,1,1},.depthWrite=true};
-        colorEnabled=blendEnabled=true;
+        blendEnabled=true;cullEnabled=true;cullFace=RL_METAL_CULL_BACK;
+        drawState.cull=cullFace;drawState.colorMaskSet=true;drawState.colorMask=15;
         stats=(RLMetalSceneStats){0};current=(RLMetalSceneStats){0};
         clearColor[0]=clearColor[1]=clearColor[2]=0;clearColor[3]=1;
     }
@@ -281,7 +283,18 @@ void rlMetalSceneDepthTest(bool enabled){drawState.depthTest=enabled;}
 void rlMetalSceneDepthWrite(bool enabled){drawState.depthWrite=enabled;}
 void rlMetalSceneScissorEnabled(bool enabled){drawState.scissorEnabled=enabled;}
 void rlMetalSceneScissor(int x,int y,int w,int h){drawState.scissor[0]=x;drawState.scissor[1]=y;drawState.scissor[2]=w;drawState.scissor[3]=h;}
-void rlMetalSceneColorMask(bool r,bool g,bool b,bool a){colorEnabled=r&&g&&b&&a;}
+void rlMetalSceneColorMask(bool r,bool g,bool b,bool a)
+{
+    drawState.colorMaskSet=true;drawState.colorMask=(r?1u:0)|(g?2u:0)|(b?4u:0)|(a?8u:0);
+}
+void rlMetalSceneCullEnabled(bool enabled){cullEnabled=enabled;drawState.cull=enabled?cullFace:RL_METAL_CULL_NONE;}
+void rlMetalSceneCullFace(int mode)
+{
+    if(mode==RL_CULL_FACE_BACK)cullFace=RL_METAL_CULL_BACK;
+    else if(mode==RL_CULL_FACE_FRONT)cullFace=RL_METAL_CULL_FRONT;
+    if(cullEnabled)drawState.cull=cullFace;
+}
+void rlMetalSceneWireMode(bool enabled){drawState.wireframe=enabled;}
 void rlMetalSceneBlendMode(int mode){blendMode=mode;}
 void rlMetalSceneBlendEnabled(bool enabled){blendEnabled=enabled;}
 void rlMetalSceneFramebuffer(unsigned id)
@@ -426,13 +439,49 @@ void rlMetalSceneGenMipmaps(unsigned id,int *levels)
 void rlMetalSceneUpdateTexture(unsigned id,int x,int y,int w,int h,int format,const void *data)
 {
     SceneTexture *t=FindTexture(id);
-    if(!t||t->cube||t->target||x||y||w!=t->w||h!=t->h){rlMetalSceneSkip();return;}
+    if(!t||t->cube||t->target||!data||x<0||y<0||w<=0||h<=0||x>t->w||y>t->h||w>t->w-x||h>t->h-y){rlMetalSceneSkip();return;}
+    if(x||y||w!=t->w||h!=t->h){
+        MetalScenePixelFormat f;
+        if(!MetalSceneResolvePixelFormat(format,&f)){rlMetalSceneSkip();return;}
+        size_t bytes=MetalScenePixelBytes(w,h);
+        uint8_t *rgba=f==SCENE_RGBA?NULL:malloc(bytes);
+        if(f!=SCENE_RGBA&&!rgba){rlMetalSceneSkip();return;}
+        unsigned stride=MetalScenePixelStride(f);
+        for(size_t i=0;rgba&&i<bytes/4;i++)MetalSceneDecodePixel(f,(const uint8_t*)data+i*stride,rgba+i*4);
+        if(!rlMetalUpdateTextureRegion(context,t->native,x,y,w,h,rgba?rgba:data))rlMetalSceneSkip();
+        free(rgba);return;
+    }
     RLMetalTexture native=CreateTexture(data,w,h,format);
     if(!native){rlMetalSceneSkip();return;}
     int levels=t->mipmaps;
     rlMetalDestroyTexture(t->native);t->native=native;
     textureBytes-=t->bytes-MetalScenePixelBytes(w,h);t->bytes=MetalScenePixelBytes(w,h);t->mipmaps=1;
     if(levels>1)rlMetalSceneGenMipmaps(id,NULL);
+}
+void *rlMetalSceneReadTexture(unsigned id,int w,int h,int format)
+{
+    SceneTexture *t=FindTexture(id);MetalScenePixelFormat f;
+    size_t bytes=MetalScenePixelBytes(w,h);
+    if(!t||t->cube||t->depth||t->w!=w||t->h!=h||!bytes||!MetalSceneResolvePixelFormat(format,&f))return NULL;
+    uint8_t *rgba=malloc(bytes);
+    if(!rgba||!rlMetalReadTexture(context,t->native,rgba,bytes)){free(rgba);return NULL;}
+    if(f==SCENE_RGBA)return rgba;
+    unsigned stride=MetalScenePixelStride(f);
+    uint8_t *out=malloc(bytes/4*stride);
+    if(!out){free(rgba);return NULL;}
+    for(size_t i=0;i<bytes/4;i++){
+        const uint8_t *v=rgba+i*4;uint8_t *d=out+i*stride;uint16_t packed=0;
+        switch(f){
+            case SCENE_RGB:memcpy(d,v,3);break;
+            case SCENE_L:d[0]=v[0];break;
+            case SCENE_LA:d[0]=v[0];d[1]=v[3];break;
+            case SCENE_RGB565:packed=(uint16_t)((v[0]*31u/255u)<<11|(v[1]*63u/255u)<<5|(v[2]*31u/255u));memcpy(d,&packed,2);break;
+            case SCENE_RGBA5551:packed=(uint16_t)((v[0]*31u/255u)<<11|(v[1]*31u/255u)<<6|(v[2]*31u/255u)<<1|(v[3]>=128));memcpy(d,&packed,2);break;
+            case SCENE_RGBA4444:packed=(uint16_t)((v[0]>>4)<<12|(v[1]>>4)<<8|(v[2]>>4)<<4|(v[3]>>4));memcpy(d,&packed,2);break;
+            default:free(rgba);free(out);return NULL;
+        }
+    }
+    free(rgba);return out;
 }
 unsigned rlMetalSceneLoadCubemap(const void *data,int size,int format)
 {
@@ -681,7 +730,7 @@ static int NativeBlend(void)
 }
 static bool CanDraw(SceneShader *s)
 {
-    if(!s||s->kind==SCENE_UNSUPPORTED||!colorEnabled||!owner||failed||NativeBlend()<0){rlMetalSceneSkip();return false;}
+    if(!s||s->kind==SCENE_UNSUPPORTED||!owner||failed||NativeBlend()<0){rlMetalSceneSkip();return false;}
     // Do not allocate meshes repeatedly for a frame that cannot be presented.
     return EnsureFrame();
 }

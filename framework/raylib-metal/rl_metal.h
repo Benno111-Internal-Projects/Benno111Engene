@@ -55,6 +55,8 @@ typedef struct RLMetalLighting {
     float normalMatrix[16],modelMatrix[16],headInverse[16];
 } RLMetalLighting;
 /* Queue a staged RGBA8 update before the next render pass, without a GPU wait. */
+bool rlMetalUpdateTextureRegion(RLMetalContext context,RLMetalTexture texture,unsigned x,unsigned y,
+                                unsigned width,unsigned height,const void *rgba);
 bool rlMetalUpdateTexture(RLMetalContext context, RLMetalTexture texture,
                           unsigned width, unsigned height, const void *rgba);
 /* Draw a range of triangles, in index units for indexed meshes. */
@@ -66,10 +68,14 @@ typedef enum RLMetalBlendMode {
     RL_METAL_BLEND_ALPHA,RL_METAL_BLEND_OPAQUE,RL_METAL_BLEND_ADDITIVE,RL_METAL_BLEND_EXPOSURE,
     RL_METAL_BLEND_MULTIPLIED,RL_METAL_BLEND_ADD_COLORS,RL_METAL_BLEND_SUBTRACT_COLORS,RL_METAL_BLEND_PREMULTIPLY
 } RLMetalBlendMode;
+typedef enum RLMetalCullMode { RL_METAL_CULL_NONE,RL_METAL_CULL_BACK,RL_METAL_CULL_FRONT } RLMetalCullMode;
 typedef struct RLMetalSceneDrawState {
     float tint[4];
     int viewport[4], scissor[4];
     bool depthTest, depthWrite, lines, scissorEnabled;
+    bool colorMaskSet,wireframe;
+    unsigned colorMask; // RGBA bits: 1,2,4,8
+    RLMetalCullMode cull;
     RLMetalLighting lighting;
     RLMetalBlendMode blend;
     RLMetalTexture secondary, tertiary, cubemap;
@@ -82,6 +88,8 @@ bool rlMetalEndFrame(RLMetalContext context);
 void rlMetalAbortFrame(RLMetalContext context);
 /* Read the last completed offscreen pass, top-down RGBA8, tightly packed. */
 bool rlMetalReadPixels(RLMetalContext context, void *rgba, size_t capacity);
+// Explicit readback only: may block, never call in the frame update hot path.
+bool rlMetalReadTexture(RLMetalContext context,RLMetalTexture texture,void *rgba,size_t capacity);
 #ifdef __cplusplus
 }
 #endif
