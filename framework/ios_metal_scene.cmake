@@ -666,3 +666,26 @@ if(NOT source MATCHES "BENNO_RAYLIB_METAL_INIT")
     //--------------------------------------------------------------]==])
     file(WRITE "${rcore}" "// BENNO_RAYLIB_METAL_INIT\n${source}")
 endif()
+
+# Embedded model textures are fallback albedos until the game's separate
+# quality pack is installed. Bound peak startup memory on the Metal path.
+set(rmodels "${raylib_source_dir}/rmodels.c")
+file(READ "${rmodels}" source)
+if(NOT source MATCHES "BENNO_METAL_EMBEDDED_TEXTURE_LIMIT")
+    benno_metal_replace(source [==[    return image;
+}
+
+// Load bone info from GLTF skin data]==] [==[    // BENNO_METAL_EMBEDDED_TEXTURE_LIMIT
+    if (rlMetalSceneActive() && image.data && (image.width > 1024 || image.height > 1024))
+    {
+        int longest = image.width > image.height ? image.width : image.height;
+        int w = (int)((long long)image.width*1024/longest);
+        int h = (int)((long long)image.height*1024/longest);
+        ImageResize(&image, w > 0 ? w : 1, h > 0 ? h : 1);
+    }
+    return image;
+}
+
+// Load bone info from GLTF skin data]==])
+    file(WRITE "${rmodels}" "#include \"rl_metal_scene.h\"\n${source}")
+endif()

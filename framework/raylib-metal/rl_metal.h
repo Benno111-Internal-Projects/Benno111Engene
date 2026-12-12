@@ -59,7 +59,8 @@ bool rlMetalDraw(RLMetalContext context, RLMetalMesh mesh, RLMetalTexture textur
 /* Native draw state for the shared raylib submission path. Coordinates use
    Metal's top-left framebuffer origin. */
 typedef enum RLMetalBlendMode {
-    RL_METAL_BLEND_ALPHA,RL_METAL_BLEND_OPAQUE,RL_METAL_BLEND_ADDITIVE,RL_METAL_BLEND_EXPOSURE
+    RL_METAL_BLEND_ALPHA,RL_METAL_BLEND_OPAQUE,RL_METAL_BLEND_ADDITIVE,RL_METAL_BLEND_EXPOSURE,
+    RL_METAL_BLEND_MULTIPLIED,RL_METAL_BLEND_ADD_COLORS,RL_METAL_BLEND_SUBTRACT_COLORS,RL_METAL_BLEND_PREMULTIPLY
 } RLMetalBlendMode;
 typedef struct RLMetalSceneDrawState {
     float tint[4];

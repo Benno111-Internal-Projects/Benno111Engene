@@ -79,6 +79,7 @@ static const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
 bool rlMetalSceneActive(void){return active;}
 bool rlMetalSceneFailed(void){return failed;}
 RLMetalSceneStats rlMetalSceneGetStats(void){return stats;}
+size_t rlMetalSceneAvailableTextureBytes(void){return maxTextures-textureBytes;}
 void rlMetalSceneSkip(void){if(active)current.skipped++;}
 static SceneBuffer *FindBuffer(unsigned id)
 {
@@ -198,7 +199,7 @@ void rlMetalScenePumpBeforeFrame(void)
     // picker and layer layout a chance to finish before nextDrawable can wait.
     SDL_PumpEvents();
 }
-static bool EnsureFrame(void)
+static bool EnsureFrameWithClear(const float *clear)
 {
     if(frame)return true;
     if(!PresentationAvailable())return false;
@@ -208,7 +209,7 @@ static bool EnsureFrame(void)
         SceneTexture *color=FindTexture(f->color),*depth=FindTexture(f->depth);
         if(frameGate.attempted&&!rlMetalHasDrawable(context))return false;
         width=color->w;height=color->h;
-        frame=rlMetalBeginTarget(context,color->native,depth->native,NULL);
+        frame=rlMetalBeginTarget(context,color->native,depth->native,clear);
         return frame;
     }
     if(!rlMetalHasDrawable(context)&&!MetalFrameCanAttempt(&frameGate,true))return false;
@@ -217,6 +218,7 @@ static bool EnsureFrame(void)
     frame=rlMetalBeginFrame(context,clearColor);
     return frame;
 }
+static bool EnsureFrame(void){return EnsureFrameWithClear(NULL);}
 static void FailScene(void)
 {
     if(failed)return;
@@ -264,7 +266,12 @@ void rlMetalSceneClearColor(float r,float g,float b,float a){clearColor[0]=r;cle
 void rlMetalSceneClear(void)
 {
     @autoreleasepool {
-        if(EnsureFrame()&&!rlMetalClearFrame(context,clearColor)){
+        if(!frame){
+            bool resume=!boundFramebuffer&&rlMetalHasDrawable(context);
+            if(!EnsureFrameWithClear(clearColor))return;
+            if(!resume)return;
+        }
+        if(!rlMetalClearFrame(context,clearColor)){
             rlMetalAbortFrame(context);frame=false;
         }
     }
@@ -378,7 +385,10 @@ static RLMetalTexture CreateTexture(const void *data,int w,int h,int format)
 unsigned rlMetalSceneLoadTexture(const void *data,int w,int h,int format)
 {
     size_t bytes=MetalScenePixelBytes(w,h);
-    if(!bytes||bytes>maxTextures-textureBytes){rlMetalSceneSkip();return 0;}
+    if(!bytes||bytes>maxTextures-textureBytes){
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER,"Metal texture budget: rejected %dx%d (%zu bytes, %zu available)",w,h,bytes,maxTextures-textureBytes);
+        rlMetalSceneSkip();return 0;
+    }
     if(!data&&format!=RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)return 0;
     RLMetalTexture native=data?CreateTexture(data,w,h,format):rlMetalCreateRenderTexture(context,w,h,false);
     if(!native){rlMetalSceneSkip();return 0;}
@@ -640,10 +650,23 @@ static bool ResolveAttribute(unsigned index,SceneAttribute *out,bool required)
     if(!b){if(required)return false;out->enabled=false;return true;}
     out->revision=b->revision;return true;
 }
+static int NativeBlend(void)
+{
+    if(!blendEnabled)return RL_METAL_BLEND_OPAQUE;
+    switch(blendMode){
+        case RL_BLEND_ALPHA:return RL_METAL_BLEND_ALPHA;
+        case RL_BLEND_ADDITIVE:return RL_METAL_BLEND_ADDITIVE;
+        case RL_BLEND_MULTIPLIED:return RL_METAL_BLEND_MULTIPLIED;
+        case RL_BLEND_ADD_COLORS:return RL_METAL_BLEND_ADD_COLORS;
+        case RL_BLEND_SUBTRACT_COLORS:return RL_METAL_BLEND_SUBTRACT_COLORS;
+        case RL_BLEND_ALPHA_PREMULTIPLY:return RL_METAL_BLEND_PREMULTIPLY;
+        case RL_BLEND_CUSTOM_SEPARATE:return RL_METAL_BLEND_EXPOSURE;
+        default:return -1;
+    }
+}
 static bool CanDraw(SceneShader *s)
 {
-    if(!s||s->kind==SCENE_UNSUPPORTED||!colorEnabled||!owner||failed||
-       (blendEnabled&&blendMode!=RL_BLEND_ALPHA&&blendMode!=RL_BLEND_ADDITIVE&&blendMode!=RL_BLEND_CUSTOM_SEPARATE)){rlMetalSceneSkip();return false;}
+    if(!s||s->kind==SCENE_UNSUPPORTED||!colorEnabled||!owner||failed||NativeBlend()<0){rlMetalSceneSkip();return false;}
     // Do not allocate meshes repeatedly for a frame that cannot be presented.
     return EnsureFrame();
 }
@@ -663,7 +686,7 @@ static void Submit(RLMetalMesh mesh,bool cached,size_t count,bool lines,SceneSha
         RLMetalSceneDrawState state=drawState;
         state.lines=lines;memcpy(state.tint,tint,sizeof(state.tint));
         state.lighting=s->lighting;
-        state.blend=!blendEnabled?RL_METAL_BLEND_OPAQUE:blendMode==RL_BLEND_ADDITIVE?RL_METAL_BLEND_ADDITIVE:blendMode==RL_BLEND_CUSTOM_SEPARATE?RL_METAL_BLEND_EXPOSURE:RL_METAL_BLEND_ALPHA;
+        state.blend=(RLMetalBlendMode)NativeBlend();
         state.lighting.p[10][1]=t&&t->repeat?1:0;
         state.lighting.p[10][2]=t&&t->target?1:0;
         state.lighting.p[10][3]=t&&t->point?1:0;

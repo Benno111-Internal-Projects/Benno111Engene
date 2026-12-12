@@ -14,6 +14,7 @@ void rlMetalSceneStop(void);
 bool rlMetalSceneActive(void);
 bool rlMetalSceneFailed(void);
 RLMetalSceneStats rlMetalSceneGetStats(void);
+size_t rlMetalSceneAvailableTextureBytes(void);
 bool rlMetalScenePresent(struct SDL_Window *window);
 void rlMetalScenePumpBeforeFrame(void);
 void rlMetalSceneDrawableSize(struct SDL_Window *window,int *w,int *h);

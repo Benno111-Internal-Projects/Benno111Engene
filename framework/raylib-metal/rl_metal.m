@@ -162,6 +162,19 @@ static id<MTLRenderPipelineState> Pipeline(id<MTLDevice> device,id<MTLLibrary> l
     if(blend==RL_METAL_BLEND_ADDITIVE){
         p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOne;
         p.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOne;
+    }else if(blend==RL_METAL_BLEND_MULTIPLIED){
+        p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorDestinationColor;
+        p.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorDestinationAlpha;
+    }else if(blend==RL_METAL_BLEND_ADD_COLORS||blend==RL_METAL_BLEND_SUBTRACT_COLORS){
+        p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorOne;
+        p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOne;
+        p.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOne;
+        if(blend==RL_METAL_BLEND_SUBTRACT_COLORS){
+            p.colorAttachments[0].rgbBlendOperation=MTLBlendOperationSubtract;
+            p.colorAttachments[0].alphaBlendOperation=MTLBlendOperationSubtract;
+        }
+    }else if(blend==RL_METAL_BLEND_PREMULTIPLY){
+        p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorOne;
     }else if(blend==RL_METAL_BLEND_EXPOSURE){
         p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorDestinationColor;
         p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOne;
@@ -227,7 +240,7 @@ RLMetalContext rlMetalCreate(void)
         id<MTLLibrary> lib=[c.device newLibraryWithSource:shaderSource options:nil error:&error];
         if(!lib){NSLog(@"raylib Metal shader: %@",error);return NULL;}
         NSMutableArray<id<MTLRenderPipelineState>> *rgba=[NSMutableArray array],*bgra=[NSMutableArray array];
-        for(int i=RL_METAL_BLEND_ALPHA;i<=RL_METAL_BLEND_EXPOSURE;i++){
+        for(int i=RL_METAL_BLEND_ALPHA;i<=RL_METAL_BLEND_PREMULTIPLY;i++){
             id<MTLRenderPipelineState> a=Pipeline(c.device,lib,MTLPixelFormatRGBA8Unorm,(RLMetalBlendMode)i);
             id<MTLRenderPipelineState> b=Pipeline(c.device,lib,MTLPixelFormatBGRA8Unorm,(RLMetalBlendMode)i);
             if(!a||!b)return NULL;
@@ -513,7 +526,7 @@ bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture text
         [c.encoder setDepthStencilState:c.depthOff];
     }
     RLMetalBlendMode blend=state?state->blend:RL_METAL_BLEND_ALPHA;
-    if(blend<RL_METAL_BLEND_ALPHA||blend>RL_METAL_BLEND_EXPOSURE)return false;
+    if(blend<RL_METAL_BLEND_ALPHA||blend>RL_METAL_BLEND_PREMULTIPLY)return false;
     [c.encoder setRenderPipelineState:(c.rgbaTarget?c.rgbaPipelines:c.bgraPipelines)[blend]];
     [c.encoder setVertexBuffer:m.vertices offset:0 atIndex:0];
     [c.encoder setVertexBytes:mvp?mvp:identity length:sizeof(identity) atIndex:1];
