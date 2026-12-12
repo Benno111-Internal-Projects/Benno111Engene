@@ -27,6 +27,10 @@ bool rlMetalBeginFrame(RLMetalContext context, const float clear[4]);
 bool rlMetalBeginOffscreen(RLMetalContext context, unsigned width, unsigned height, const float clear[4]);
 RLMetalMesh rlMetalCreateMesh(RLMetalContext context, const RLMetalVertex *vertices, size_t count,
                              const uint16_t *indices, size_t indexCount);
+// Transient meshes share a GPU buffer owned by the current command buffer.
+// They must not be cached beyond that command buffer.
+RLMetalMesh rlMetalCreateTransientMesh(RLMetalContext context,const RLMetalVertex *vertices,size_t count,
+                                      const uint16_t *indices,size_t indexCount);
 void rlMetalDestroyMesh(RLMetalMesh mesh);
 RLMetalTexture rlMetalCreateTexture(RLMetalContext context, unsigned width, unsigned height, const void *rgba);
 RLMetalTexture rlMetalCreateRenderTexture(RLMetalContext context,unsigned width,unsigned height,bool depth);

@@ -25,6 +25,16 @@ int main(void)
     CHECK(MetalSceneMipBytes(1,1)==4);
     CHECK(MetalSceneMipBytes(5,3)==72);
     CHECK(MetalSceneMipBytes(0,1)==0);
+    CHECK(MetalSceneShaderKind("uniform mat4 mvp;", "uniform sampler2D texture0; uniform sampler2D lightmap; uniform vec2 mazeSize; uniform vec3 flashlightDirection;")==RL_METAL_MAZE);
+    CHECK(!MetalSceneHasIdentifier("flashlightDirection","lightDirection"));
+    CHECK(MetalSceneShaderKind("uniform mat4 mvp;", "uniform sampler2D texture0; uniform vec3 lightDirection;")==RL_METAL_MODEL);
+    CHECK(MetalSceneShaderKind(NULL,"uniform vec2 blurStep; uniform sampler2D texture0;")==RL_METAL_BLUR);
+    CHECK(MetalSceneShaderKind("mvp","texture0 flashlightDirection")==-1);
+    CHECK(MetalSceneStreamOffset(1,32,288)==256);
+    CHECK(MetalSceneStreamOffset(257,1,512)==SIZE_MAX);
+    CHECK(MetalSceneStreamOffset(SIZE_MAX,1,SIZE_MAX)==SIZE_MAX);
+    CHECK(MetalSceneTriangleChunk(65538)==65535);
+    CHECK(MetalSceneTriangleChunk(6)==6);
     MetalFrameGate gate={0};
     CHECK(!MetalFrameCanAttempt(&gate,false));
     CHECK(!gate.attempted);

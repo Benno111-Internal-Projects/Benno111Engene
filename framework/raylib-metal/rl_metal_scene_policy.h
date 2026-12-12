@@ -4,6 +4,42 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "rl_metal.h"
+static inline bool MetalSceneIdentifierChar(char c)
+{
+    return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_';
+}
+static inline bool MetalSceneHasIdentifier(const char *source,const char *name)
+{
+    if(!source||!name||!*name)return false;
+    size_t n=strlen(name);
+    for(const char *at=source;(at=strstr(at,name))!=NULL;at+=n)
+        if((at==source||!MetalSceneIdentifierChar(at[-1]))&&!MetalSceneIdentifierChar(at[n]))return true;
+    return false;
+}
+static inline int MetalSceneShaderKind(const char *vs,const char *fs)
+{
+    if(!vs&&!fs)return RL_METAL_UNLIT;
+    if(vs&&fs){
+        if(MetalSceneHasIdentifier(fs,"lightmap")&&MetalSceneHasIdentifier(fs,"mazeSize"))return RL_METAL_MAZE;
+        if(MetalSceneHasIdentifier(vs,"mvp")&&strstr(fs,"uniform sampler2D ground"))return RL_METAL_TERRAIN;
+        if(strstr(fs,"samplerCube skybox"))return RL_METAL_SKY;
+        if(MetalSceneHasIdentifier(fs,"waterTime")&&MetalSceneHasIdentifier(fs,"eyePosition"))return RL_METAL_WATER;
+        if(MetalSceneHasIdentifier(vs,"mvp")&&MetalSceneHasIdentifier(fs,"lightDirection")&&MetalSceneHasIdentifier(fs,"texture0"))return RL_METAL_MODEL;
+    }
+    if(fs&&MetalSceneHasIdentifier(fs,"blurStep")&&MetalSceneHasIdentifier(fs,"texture0"))return RL_METAL_BLUR;
+    return -1;
+}
+static inline size_t MetalSceneStreamOffset(size_t used,size_t bytes,size_t capacity)
+{
+    if(used>SIZE_MAX-255)return SIZE_MAX;
+    size_t start=(used+255)&~(size_t)255;
+    return start<=capacity&&bytes<=capacity-start?start:SIZE_MAX;
+}
+static inline int MetalSceneTriangleChunk(int count)
+{
+    return count>65535?65535:count;
+}
 static inline bool MetalSceneRange(size_t capacity,size_t offset,size_t size)
 {
     return offset<=capacity&&size<=capacity-offset;

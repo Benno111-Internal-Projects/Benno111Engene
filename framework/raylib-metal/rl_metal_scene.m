@@ -12,7 +12,7 @@
 #include "rl_metal_scene_policy.h"
 #include "metal_frame_gate.h"
 
-enum { CACHE_COUNT=96, MAX_VERTICES=65536, MAX_INDICES=2097152 };
+enum { CACHE_COUNT=384, MAX_VERTICES=65536, MAX_INDICES=2097152 };
 static const size_t maxShadow=128u*1024u*1024u,maxTextures=256u*1024u*1024u,maxCache=48u*1024u*1024u;
 typedef struct SceneBuffer {
     unsigned id;uint8_t *data;size_t bytes;uint64_t revision;bool dynamic;
@@ -37,7 +37,7 @@ typedef struct SceneKey {
     size_t indexOffset,first,count;
 } SceneKey;
 typedef struct SceneCachedMesh {
-    SceneKey key;RLMetalMesh mesh;size_t bytes;uint64_t touched;
+    SceneKey key;RLMetalMesh mesh;size_t bytes;uint64_t touched,hash;
 } SceneCachedMesh;
 
 typedef enum SceneShaderKind { SCENE_DEFAULT=RL_METAL_UNLIT,SCENE_MODEL=RL_METAL_MODEL,SCENE_TERRAIN=RL_METAL_TERRAIN,SCENE_MAZE=RL_METAL_MAZE,SCENE_WATER=RL_METAL_WATER,SCENE_SKY=RL_METAL_SKY,SCENE_BLUR=RL_METAL_BLUR,SCENE_UNSUPPORTED } SceneShaderKind;
@@ -146,6 +146,7 @@ void rlMetalSceneStop(void)
         memset(attributes,0,sizeof(attributes));
         for(int i=0;i<16;i++){attributes[i].constant[3]=1;}
         for(int i=0;i<4;i++)attributes[3].constant[i]=1;
+        attributes[2].constant[1]=1;
         drawState=(RLMetalSceneDrawState){.tint={1,1,1,1},.depthWrite=true};
         colorEnabled=blendEnabled=true;
         stats=(RLMetalSceneStats){0};current=(RLMetalSceneStats){0};
@@ -471,14 +472,8 @@ unsigned rlMetalSceneLoadShader(const char *vs,const char *fs)
     if(!s)return 0;
     s->id=AllocateId();
     if(!s->id){free(s);return 0;}
-    if(!vs&&!fs)s->kind=SCENE_DEFAULT;
-    else if(vs&&fs&&strstr(vs,"mvp")&&strstr(fs,"uniform sampler2D ground"))s->kind=SCENE_TERRAIN;
-    else if(vs&&fs&&strstr(vs,"mvp")&&strstr(fs,"lightDirection")&&strstr(fs,"texture0"))s->kind=SCENE_MODEL;
-    else if(vs&&fs&&strstr(fs,"lightmap")&&strstr(fs,"mazeSize"))s->kind=SCENE_MAZE;
-    else if(vs&&fs&&strstr(fs,"samplerCube skybox"))s->kind=SCENE_SKY;
-    else if(vs&&fs&&strstr(fs,"waterTime")&&strstr(fs,"eyePosition"))s->kind=SCENE_WATER;
-    else if(fs&&strstr(fs,"blurStep")&&strstr(fs,"texture0"))s->kind=SCENE_BLUR;
-    else s->kind=SCENE_UNSUPPORTED;
+    int kind=MetalSceneShaderKind(vs,fs);
+    s->kind=kind<0?SCENE_UNSUPPORTED:(SceneShaderKind)kind;
     memcpy(s->mvp,identity,sizeof(identity));
     memcpy(s->lighting.normalMatrix,identity,sizeof(identity));
     memcpy(s->lighting.modelMatrix,identity,sizeof(identity));
@@ -590,6 +585,13 @@ static bool AttributeValue(const SceneAttribute *a,size_t index,float *out,int c
     }
     return true;
 }
+static uint64_t MeshKeyHash(const SceneKey *key)
+{
+    const unsigned char *p=(const unsigned char*)key;
+    uint64_t hash=UINT64_C(14695981039346656037);
+    for(size_t i=0;i<sizeof(*key);i++)hash=(hash^p[i])*UINT64_C(1099511628211);
+    return hash;
+}
 static bool StaticAttribute(const SceneAttribute *a)
 {
     if(!a->enabled)return true;
@@ -601,7 +603,8 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
     SceneBuffer *ibo=key->indexBuffer?FindBuffer(key->indexBuffer):NULL;
     if(key->indexBuffer&&!ibo)return NULL;
     bool useCache=StaticAttribute(&key->position)&&StaticAttribute(&key->uv)&&StaticAttribute(&key->color)&&StaticAttribute(&key->normal)&&(!ibo||!ibo->dynamic);
-    if(useCache)for(int i=0;i<CACHE_COUNT;i++)if(cache[i].mesh&&!memcmp(&cache[i].key,key,sizeof(*key))){
+    uint64_t hash=useCache?MeshKeyHash(key):0;
+    if(useCache)for(int i=0;i<CACHE_COUNT;i++)if(cache[i].mesh&&cache[i].hash==hash&&!memcmp(&cache[i].key,key,sizeof(*key))){
         cache[i].touched=++clockTick;*cached=true;return cache[i].mesh;
     }
     size_t first=key->first,last=first+key->count-1;
@@ -626,7 +629,8 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
            !AttributeValue(&key->uv,at,v->uv,2)||
            !AttributeValue(&key->normal,at,v->normal,3)){ok=false;break;}
     }
-    RLMetalMesh mesh=ok?rlMetalCreateMesh(context,vertices,n,indices,indices?key->count:0):NULL;
+    RLMetalMesh mesh=ok?(useCache?rlMetalCreateMesh(context,vertices,n,indices,indices?key->count:0):
+        rlMetalCreateTransientMesh(context,vertices,n,indices,indices?key->count:0)):NULL;
     size_t bytes=n*sizeof(*vertices)+(indices?key->count*2:0);
     free(vertices);free(indices);
     if(mesh&&useCache&&bytes<=maxCache){
@@ -636,7 +640,7 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
         }
         int slot=0;
         for(int i=0;i<CACHE_COUNT;i++){if(!cache[i].mesh){slot=i;break;}if(cache[i].touched<cache[slot].touched)slot=i;}
-        Evict(&cache[slot]);cache[slot]=(SceneCachedMesh){.key=*key,.mesh=mesh,.bytes=bytes,.touched=++clockTick};
+        Evict(&cache[slot]);cache[slot]=(SceneCachedMesh){.key=*key,.mesh=mesh,.bytes=bytes,.touched=++clockTick,.hash=hash};
         cacheBytes+=bytes;*cached=true;
     }
     return mesh;
@@ -644,11 +648,22 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
 
 static bool ResolveAttribute(unsigned index,SceneAttribute *out,bool required)
 {
-    *out=attributes[index];
-    if(!out->enabled)return !required;
-    SceneBuffer *b=FindBuffer(out->buffer);
-    if(!b){if(required)return false;out->enabled=false;return true;}
-    out->revision=b->revision;return true;
+    const SceneAttribute *a=&attributes[index];
+    SceneBuffer *b=a->enabled?FindBuffer(a->buffer):NULL;
+    // Unused attributes from the previous mesh must not influence the key,
+    // or leak an old normal/color into a new draw.
+    memset(out,0,sizeof(*out));
+    if(!b){
+        if(required)return false;
+        if(index==3)for(int i=0;i<4;i++)out->constant[i]=1;
+        else if(index==2)out->constant[1]=1;
+        else out->constant[3]=1;
+        if(!a->enabled)memcpy(out->constant,a->constant,sizeof(out->constant));
+        return true;
+    }
+    out->buffer=a->buffer;out->type=a->type;out->offset=a->offset;out->stride=a->stride;
+    out->size=a->size;out->normalized=a->normalized;out->enabled=true;out->revision=b->revision;
+    return true;
 }
 static int NativeBlend(void)
 {
@@ -707,18 +722,25 @@ void rlMetalSceneDraw(int first,int count,const void *indices,bool indexed)
 {
     if(!count)return;
     SceneShader *s=FindShader(boundShader);
-    if(!CanDraw(s)||first<0||count<0||count>MAX_INDICES||count%3){rlMetalSceneSkip();return;}
+    if(first<0||count<0||count>MAX_INDICES||count%3){rlMetalSceneSkip();return;}
+    if(!indexed&&count>MAX_VERTICES){
+        if(first>INT32_MAX-count){rlMetalSceneSkip();return;}
+        while(count){int n=MetalSceneTriangleChunk(count);rlMetalSceneDraw(first,n,NULL,false);first+=n;count-=n;}
+        return;
+    }
+    if(!CanDraw(s))return;
     SceneKey key={0};key.mode=RL_TRIANGLES;key.first=(size_t)first;key.count=(size_t)count;
     if(indexed){
         SceneBuffer *b=FindBuffer(boundIndex);
         if(!b||(size_t)first>(SIZE_MAX-(uintptr_t)indices)/2){rlMetalSceneSkip();return;}
-        key.indexBuffer=boundIndex;key.indexOffset=(uintptr_t)indices+(size_t)first*2;key.indexRevision=b->revision;
+        key.indexBuffer=boundIndex;key.indexOffset=(uintptr_t)indices+(size_t)first*2;key.indexRevision=b->revision;key.first=0;
     }
     if(!ResolveAttribute(0,&key.position,true)){rlMetalSceneSkip();return;}
     key.color.constant[0]=key.color.constant[1]=key.color.constant[2]=key.color.constant[3]=1;
     key.normal.constant[1]=1;
     if(s->kind!=SCENE_SKY&&s->kind!=SCENE_WATER){
-        if(!ResolveAttribute(1,&key.uv,false)||!ResolveAttribute(3,&key.color,false)||!ResolveAttribute(2,&key.normal,false)){rlMetalSceneSkip();return;}
+        if(!ResolveAttribute(1,&key.uv,false)||!ResolveAttribute(3,&key.color,false)){rlMetalSceneSkip();return;}
+        if(s->kind!=SCENE_DEFAULT&&s->kind!=SCENE_BLUR&&!ResolveAttribute(2,&key.normal,false)){rlMetalSceneSkip();return;}
     }
     unsigned texture=0;
     if(s->kind!=SCENE_TERRAIN&&s->kind!=SCENE_SKY&&s->kind!=SCENE_WATER){
@@ -751,7 +773,7 @@ void rlMetalSceneBatch(const float *pos,const float *uv,const float *normal,cons
     }
     for(size_t i=0;i<n;i+=6){uint16_t b=(uint16_t)(i/6*4);idx[i]=b;idx[i+1]=b+1;idx[i+2]=b+2;idx[i+3]=b;idx[i+4]=b+2;idx[i+5]=b+3;}
     @autoreleasepool {
-        RLMetalMesh mesh=rlMetalCreateMesh(context,v,(size_t)count,idx,n);
+        RLMetalMesh mesh=rlMetalCreateTransientMesh(context,v,(size_t)count,idx,n);
         const float white[4]={1,1,1,1};
         Submit(mesh,false,n?n:(size_t)count,lines,s,s->kind==SCENE_TERRAIN?0:texture,mvp,white);
     }

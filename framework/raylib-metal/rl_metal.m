@@ -4,6 +4,7 @@
 #import <TargetConditionals.h>
 #include <string.h>
 #include "rl_metal.h"
+#include "rl_metal_scene_policy.h"
 #ifdef BENNO_RLMETAL_SDL
 #include <SDL.h>
 #include <SDL_metal.h>
@@ -12,9 +13,16 @@
 _Static_assert(sizeof(RLMetalVertex) == 14*sizeof(float), "Metal vertex stride");
 @interface BennoMetalMesh : NSObject
 @property(nonatomic,strong) id<MTLBuffer> vertices, indices;
-@property(nonatomic) NSUInteger count;
+@property(nonatomic) NSUInteger count,vertexOffset,indexOffset;
 @end
 @implementation BennoMetalMesh
+@end
+@interface BennoMetalStream : NSObject
+@property(nonatomic,strong) id<MTLBuffer> buffer;
+@property(nonatomic,strong) id<MTLCommandBuffer> command;
+@property(nonatomic) NSUInteger used;
+@end
+@implementation BennoMetalStream
 @end
 @interface BennoMetalContext : NSObject
 @property(nonatomic,strong) id<MTLDevice> device;
@@ -30,6 +38,7 @@ _Static_assert(sizeof(RLMetalVertex) == 14*sizeof(float), "Metal vertex stride")
 @property(nonatomic) struct SDL_Window *window;
 @property(nonatomic) void *view;
 @property(nonatomic) bool renderingOffscreen;
+@property(nonatomic,strong) NSMutableArray<BennoMetalStream *> *streams;
 @end
 @implementation BennoMetalContext
 @end
@@ -101,12 +110,12 @@ static NSString *const shaderSource =
  "    }\n"
  "    if(mode==2){\n"
  "        float3 wp=float3(v.uv.x,v.local.y,v.uv.y);\n"
- "        float detail=1-smoothstep(14.f,72.f,v.clipW);\n"
+ "        float detail=smoothstep(.014f,.073f,1/max(v.clipW,.001f));\n"
  "        float grass=mix(.62f,tex.sample(repeat,wp.xz*.19f).r,detail);\n"
  "        float sediment=mix(.67f,tex1.sample(repeat,wp.xz*.13f).r,detail);\n"
  "        float weather=smoothstep(-.27f,.37f,(wp.y-l.p[3].x)*l.p[3].y+.58f*(grass-.62f));\n"
  "        float exposed=smoothstep(.045f,.23f,1-n.y+.08f*(sediment-.65f));\n"
- "        float3 weight=pow(abs(n),float3(4)); weight/=max(dot(weight,float3(1)),.0001f);\n"
+ "        float3 weight=abs(n); weight*=weight; weight*=weight; weight/=max(dot(weight,float3(1)),.0001f);\n"
  "        float3 r=wp*.15f;\n"
  "        float rock=mix(.65f,dot(weight,float3(tex2.sample(repeat,r.zy).r,tex2.sample(repeat,r.xz).r,tex2.sample(repeat,r.xy).r)),detail);\n"
  "        float3 tint=v.color.rgb*1.28f+.045f;\n"
@@ -236,6 +245,7 @@ RLMetalContext rlMetalCreate(void)
         c.device=MTLCreateSystemDefaultDevice();
         if(!c.device)return NULL;
         c.queue=[c.device newCommandQueue];
+        c.streams=[NSMutableArray arrayWithCapacity:3];
         NSError *error=nil;
         id<MTLLibrary> lib=[c.device newLibraryWithSource:shaderSource options:nil error:&error];
         if(!lib){NSLog(@"raylib Metal shader: %@",error);return NULL;}
@@ -440,6 +450,38 @@ RLMetalMesh rlMetalCreateMesh(RLMetalContext handle,const RLMetalVertex *vertice
         return (__bridge_retained void *)m;
     }
 }
+RLMetalMesh rlMetalCreateTransientMesh(RLMetalContext handle,const RLMetalVertex *vertices,size_t count,const uint16_t *indices,size_t n)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        if(!c||!c.command||!vertices||!count||count>SIZE_MAX/sizeof(*vertices)||n>SIZE_MAX/sizeof(*indices)||(!indices&&n))return NULL;
+        for(size_t i=0;i<n;i++)if(indices[i]>=count)return NULL;
+        const size_t capacity=8u*1024u*1024u;
+        const size_t vb=count*sizeof(*vertices),ib=n*sizeof(*indices);
+        BennoMetalStream *stream=nil;
+        for(BennoMetalStream *candidate in c.streams)if(candidate.command==c.command){stream=candidate;break;}
+        if(!stream){
+            for(BennoMetalStream *candidate in c.streams)
+                if(!candidate.command||candidate.command.status>=MTLCommandBufferStatusCompleted){stream=candidate;break;}
+            if(!stream&&c.streams.count<3){
+                stream=[BennoMetalStream new];
+                stream.buffer=[c.device newBufferWithLength:capacity options:MTLResourceStorageModeShared];
+                if(stream.buffer)[c.streams addObject:stream];else stream=nil;
+            }
+            if(stream){stream.command=c.command;stream.used=0;}
+        }
+        size_t vo=stream?MetalSceneStreamOffset(stream.used,vb,capacity):SIZE_MAX;
+        size_t io=vo!=SIZE_MAX?MetalSceneStreamOffset(vo+vb,ib,capacity):SIZE_MAX;
+        if(vo==SIZE_MAX||io==SIZE_MAX)return rlMetalCreateMesh(handle,vertices,count,indices,n);
+        memcpy((uint8_t*)stream.buffer.contents+vo,vertices,vb);
+        if(n)memcpy((uint8_t*)stream.buffer.contents+io,indices,ib);
+        stream.used=n?io+ib:vo+vb;
+        BennoMetalMesh *mesh=[BennoMetalMesh new];
+        mesh.vertices=stream.buffer;mesh.vertexOffset=vo;mesh.count=n?n:count;
+        if(n){mesh.indices=stream.buffer;mesh.indexOffset=io;}
+        return (__bridge_retained void*)mesh;
+    }
+}
 void rlMetalDestroyMesh(RLMetalMesh mesh){if(mesh){(void)CFBridgingRelease(mesh);}}
 RLMetalTexture rlMetalCreateTexture(RLMetalContext handle,unsigned w,unsigned h,const void *rgba)
 {
@@ -528,7 +570,7 @@ bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture text
     RLMetalBlendMode blend=state?state->blend:RL_METAL_BLEND_ALPHA;
     if(blend<RL_METAL_BLEND_ALPHA||blend>RL_METAL_BLEND_PREMULTIPLY)return false;
     [c.encoder setRenderPipelineState:(c.rgbaTarget?c.rgbaPipelines:c.bgraPipelines)[blend]];
-    [c.encoder setVertexBuffer:m.vertices offset:0 atIndex:0];
+    [c.encoder setVertexBuffer:m.vertices offset:m.vertexOffset atIndex:0];
     [c.encoder setVertexBytes:mvp?mvp:identity length:sizeof(identity) atIndex:1];
     [c.encoder setVertexBytes:state?state->tint:white length:sizeof(white) atIndex:2];
     static const RLMetalLighting unlit={0};
@@ -544,7 +586,7 @@ bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture text
     [c.encoder setFragmentTexture:third atIndex:2];
     [c.encoder setFragmentTexture:cube atIndex:3];
     MTLPrimitiveType primitive=lines?MTLPrimitiveTypeLine:MTLPrimitiveTypeTriangle;
-    if(m.indices)[c.encoder drawIndexedPrimitives:primitive indexCount:count indexType:MTLIndexTypeUInt16 indexBuffer:m.indices indexBufferOffset:first*sizeof(uint16_t)];
+    if(m.indices)[c.encoder drawIndexedPrimitives:primitive indexCount:count indexType:MTLIndexTypeUInt16 indexBuffer:m.indices indexBufferOffset:m.indexOffset+first*sizeof(uint16_t)];
     else [c.encoder drawPrimitives:primitive vertexStart:first vertexCount:count];
     return true;
 }
@@ -575,6 +617,7 @@ void rlMetalAbortFrame(RLMetalContext handle)
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
         if(!c)return;
         rlMetalEndPass(handle);
+        for(BennoMetalStream *stream in c.streams)if(stream.command==c.command){stream.command=nil;stream.used=0;}
         c.command=nil;c.drawable=nil;c.renderingOffscreen=false;
     }
 }
