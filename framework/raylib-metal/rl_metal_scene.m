@@ -620,11 +620,10 @@ void rlMetalSceneMatrix(int loc,const float *m)
     float *dst=loc==U_MVP?s->mvp:loc==U_NORMAL?s->lighting.normalMatrix:loc==U_MODEL?s->lighting.modelMatrix:loc==U_HEAD_MATRIX?s->lighting.headInverse:NULL;
     if(dst)memcpy(dst,m,16*sizeof(float));
 }
-static bool AttributeValue(const SceneAttribute *a,size_t index,float *out,int components)
+static bool AttributeValue(const SceneAttribute *a,const SceneBuffer *b,size_t index,float *out,int components)
 {
     for(int i=0;i<components;i++)out[i]=a->enabled?(i==3?1:0):a->constant[i];
     if(!a->enabled)return true;
-    SceneBuffer *b=FindBuffer(a->buffer);
     size_t element=a->type==RL_FLOAT?4:1;
     if(!b||!MetalSceneVertexRange(b->bytes,a->offset,a->stride,index,(size_t)a->size*element))return false;
     const uint8_t *p=b->data+a->offset+index*a->stride;
@@ -641,17 +640,21 @@ static uint64_t MeshKeyHash(const SceneKey *key)
     for(size_t i=0;i<sizeof(*key);i++)hash=(hash^p[i])*UINT64_C(1099511628211);
     return hash;
 }
-static bool StaticAttribute(const SceneAttribute *a)
+static bool StaticAttribute(const SceneAttribute *a,const SceneBuffer *b)
 {
-    if(!a->enabled)return true;
-    SceneBuffer *b=FindBuffer(a->buffer);return b&&!b->dynamic;
+    return !a->enabled||(b&&!b->dynamic);
 }
 static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
 {
     *cached=false;
     SceneBuffer *ibo=key->indexBuffer?FindBuffer(key->indexBuffer):NULL;
     if(key->indexBuffer&&!ibo)return NULL;
-    bool useCache=StaticAttribute(&key->position)&&StaticAttribute(&key->uv)&&StaticAttribute(&key->color)&&StaticAttribute(&key->normal)&&(!ibo||!ibo->dynamic);
+    // Resolve each source once: the shadow-buffer list is stable during this draw.
+    const SceneBuffer *position=key->position.enabled?FindBuffer(key->position.buffer):NULL;
+    const SceneBuffer *uv=key->uv.enabled?FindBuffer(key->uv.buffer):NULL;
+    const SceneBuffer *color=key->color.enabled?FindBuffer(key->color.buffer):NULL;
+    const SceneBuffer *normal=key->normal.enabled?FindBuffer(key->normal.buffer):NULL;
+    bool useCache=StaticAttribute(&key->position,position)&&StaticAttribute(&key->uv,uv)&&StaticAttribute(&key->color,color)&&StaticAttribute(&key->normal,normal)&&(!ibo||!ibo->dynamic);
     uint64_t hash=useCache?MeshKeyHash(key):0;
     if(useCache)for(int i=0;i<CACHE_COUNT;i++)if(cache[i].mesh&&cache[i].hash==hash&&!memcmp(&cache[i].key,key,sizeof(*key))){
         cache[i].touched=++clockTick;*cached=true;return cache[i].mesh;
@@ -673,10 +676,10 @@ static RLMetalMesh BuildMesh(const SceneKey *key,bool *cached)
     bool ok=true;
     for(size_t i=0;i<n;i++){
         RLMetalVertex *v=&vertices[i];size_t at=first+i;
-        if(!AttributeValue(&key->position,at,v->position,4)||
-           !AttributeValue(&key->color,at,v->color,4)||
-           !AttributeValue(&key->uv,at,v->uv,2)||
-           !AttributeValue(&key->normal,at,v->normal,3)){ok=false;break;}
+        if(!AttributeValue(&key->position,position,at,v->position,4)||
+           !AttributeValue(&key->color,color,at,v->color,4)||
+           !AttributeValue(&key->uv,uv,at,v->uv,2)||
+           !AttributeValue(&key->normal,normal,at,v->normal,3)){ok=false;break;}
     }
     RLMetalMesh mesh=ok?(useCache?rlMetalCreateMesh(context,vertices,n,indices,indices?key->count:0):
         rlMetalCreateTransientMesh(context,vertices,n,indices,indices?key->count:0)):NULL;
