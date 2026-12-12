@@ -29,21 +29,28 @@ RLMetalMesh rlMetalCreateMesh(RLMetalContext context, const RLMetalVertex *verti
                              const uint16_t *indices, size_t indexCount);
 void rlMetalDestroyMesh(RLMetalMesh mesh);
 RLMetalTexture rlMetalCreateTexture(RLMetalContext context, unsigned width, unsigned height, const void *rgba);
+RLMetalTexture rlMetalCreateRenderTexture(RLMetalContext context,unsigned width,unsigned height,bool depth);
+bool rlMetalBeginTarget(RLMetalContext context,RLMetalTexture color,RLMetalTexture depth,const float *clear);
+void rlMetalEndPass(RLMetalContext context);
+bool rlMetalHasDrawable(RLMetalContext context);
+// Return an owned replacement texture with asynchronously generated mip levels.
+RLMetalTexture rlMetalGenerateMipmaps(RLMetalContext context,RLMetalTexture texture);
 RLMetalTexture rlMetalCreateCubemap(RLMetalContext context,unsigned size,const void *rgbaFaces);
 void rlMetalDestroyTexture(RLMetalTexture texture);
 typedef enum RLMetalLightingMode {
-    RL_METAL_UNLIT, RL_METAL_MODEL, RL_METAL_TERRAIN, RL_METAL_MAZE, RL_METAL_WATER, RL_METAL_SKY
+    RL_METAL_UNLIT, RL_METAL_MODEL, RL_METAL_TERRAIN, RL_METAL_MAZE, RL_METAL_WATER, RL_METAL_SKY, RL_METAL_BLUR
 } RLMetalLightingMode;
 /* Each parameter row is a float4 shared with MSL. Matrices are column-major.
  * 0: mode,fog,rigged,headClip; 1: light direction,wetHair;
  * 2: maze light offset,fringe; 3: elevation; 4: maze dimensions,flicker,arena;
  * 5: flashlight position,enabled; 6: flashlight direction;
- * 7/8: head bounds; 9: water eye position,time; 10: submerged,repeat texture. */
+ * 7/8: head bounds; 9: water eye position,time; 10: submerged,repeat texture,flip target UV,point filter.
+ * Blur mode uses row 3.xy for sampling step. */
 typedef struct RLMetalLighting {
     float p[11][4];
     float normalMatrix[16],modelMatrix[16],headInverse[16];
 } RLMetalLighting;
-/* Reuse an existing RGBA8 texture after its previous GPU use completes. */
+/* Queue a staged RGBA8 update before the next render pass, without a GPU wait. */
 bool rlMetalUpdateTexture(RLMetalContext context, RLMetalTexture texture,
                           unsigned width, unsigned height, const void *rgba);
 /* Draw a range of triangles, in index units for indexed meshes. */

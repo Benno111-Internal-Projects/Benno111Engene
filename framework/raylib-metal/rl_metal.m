@@ -22,10 +22,10 @@ _Static_assert(sizeof(RLMetalVertex) == 14*sizeof(float), "Metal vertex stride")
 @property(nonatomic,strong) NSArray<id<MTLRenderPipelineState>> *rgbaPipelines, *bgraPipelines;
 @property(nonatomic) bool rgbaTarget;
 @property(nonatomic,strong) id<MTLDepthStencilState> depthOn, depthOff, depthRead;
-@property(nonatomic,strong) id<MTLTexture> white, whiteCube, offscreen, depth;
+@property(nonatomic,strong) id<MTLTexture> white, whiteCube, offscreen, depth, screenDepth, offscreenDepth, passColor;
 @property(nonatomic,strong) CAMetalLayer *layer;
 @property(nonatomic,strong) id<CAMetalDrawable> drawable;
-@property(nonatomic,strong) id<MTLCommandBuffer> command, lastOffscreen, lastSubmitted, previousSubmitted;
+@property(nonatomic,strong) id<MTLCommandBuffer> command, lastOffscreen, lastSubmitted, previousSubmitted, uploads, lastUpload;
 @property(nonatomic,strong) id<MTLRenderCommandEncoder> encoder;
 @property(nonatomic) struct SDL_Window *window;
 @property(nonatomic) void *view;
@@ -59,10 +59,18 @@ static NSString *const shaderSource =
  "    texture2d<float> tex [[texture(0)]],texture2d<float> tex1 [[texture(1)]],\n"
  "    texture2d<float> tex2 [[texture(2)]],texturecube<float> cube [[texture(3)]],\n"
  "    constant Lighting &l [[buffer(0)]]) {\n"
- "    constexpr sampler edge(coord::normalized,address::clamp_to_edge,filter::linear);\n"
- "    constexpr sampler repeat(coord::normalized,address::repeat,filter::linear);\n"
+ "    constexpr sampler edge(coord::normalized,address::clamp_to_edge,filter::linear,mip_filter::linear);\n"
+ "    constexpr sampler point(coord::normalized,address::clamp_to_edge,filter::nearest);\n"
+ "    constexpr sampler repeat(coord::normalized,address::repeat,filter::linear,mip_filter::linear);\n"
  "    int mode=int(l.p[0].x);\n"
- "    float4 base=(l.p[10].y>0?tex.sample(repeat,v.uv):tex.sample(edge,v.uv))*v.color;\n"
+ "    float2 uv=v.uv; if(l.p[10].z>0)uv.y=1-uv.y;\n"
+ "    float4 base=(l.p[10].w>0?tex.sample(point,uv):(l.p[10].y>0?tex.sample(repeat,uv):tex.sample(edge,uv)))*v.color;\n"
+ "    if(mode==6){\n"
+ "        float2 x=float2(l.p[3].x,0),y=float2(0,l.p[3].y);\n"
+ "        float3 rgb=4*tex.sample(edge,uv).rgb+2*(tex.sample(edge,uv+x).rgb+tex.sample(edge,uv-x).rgb+tex.sample(edge,uv+y).rgb+tex.sample(edge,uv-y).rgb);\n"
+ "        rgb+=tex.sample(edge,uv+x+y).rgb+tex.sample(edge,uv+x-y).rgb+tex.sample(edge,uv-x+y).rgb+tex.sample(edge,uv-x-y).rgb;\n"
+ "        return float4(rgb*.0625f,1)*v.color;\n"
+ "    }\n"
  "    float3 n=safeNormal(v.normal);\n"
  "    if(mode==0)return base;\n"
  "    if(mode==5)return float4(mix(cube.sample(edge,v.local).rgb,float3(.122,.341,.388),l.p[0].y*.9f),1);\n"
@@ -243,17 +251,16 @@ RLMetalContext rlMetalCreate(void)
 void rlMetalDestroy(RLMetalContext handle)
 {
     if(!handle)return;
-    BennoMetalContext *c=(__bridge_transfer BennoMetalContext *)handle;
-    if(c.encoder)rlMetalEndFrame(handle);
-    // All submitted work uses this queue. Finish presentation before detaching
-    // the CAMetalLayer or letting SDL destroy its window during a soft restart.
-    [c.lastSubmitted waitUntilCompleted];
-    [c.previousSubmitted waitUntilCompleted];
-    [c.lastOffscreen waitUntilCompleted];
+    BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+    // Submitted command buffers retain their resources through completion.
+    // Never block UIKit on a suspended GPU while closing or changing renderers.
+    rlMetalAbortFrame(handle);
+    c.uploads=nil;
 #ifdef BENNO_RLMETAL_SDL
     c.layer=nil;
     if(c.view)SDL_Metal_DestroyView(c.view);
 #endif
+    (void)CFBridgingRelease(handle);
 }
 bool rlMetalAttachWindow(RLMetalContext handle,struct SDL_Window *window)
 {
@@ -288,76 +295,122 @@ bool rlMetalAttachLayer(RLMetalContext handle,void *layerHandle)
     c.layer=layer;
     return true;
 }
-static bool Begin(BennoMetalContext *c,id<MTLTexture> color,const float *clear)
+static bool FlushUploads(BennoMetalContext *c)
 {
-    if(!c||!color||c.encoder||!clear)return false;
-    if(c.depth.width!=color.width||c.depth.height!=color.height)
-        c.depth=Texture(c,(unsigned)color.width,(unsigned)color.height,MTLPixelFormatDepth32Float,MTLTextureUsageRenderTarget,MTLStorageModePrivate);
-    if(!c.depth)return false;
+    if(!c.uploads)return true;
+    if(c.lastUpload&&c.lastUpload.status<MTLCommandBufferStatusCompleted)return false;
+    [c.uploads commit];c.lastUpload=c.uploads;c.uploads=nil;
+    return true;
+}
+static bool ReadyForCommand(BennoMetalContext *c)
+{
+    if(c.command)return true;
+    if(c.previousSubmitted&&c.previousSubmitted.status>=MTLCommandBufferStatusCompleted)c.previousSubmitted=nil;
+    if(c.lastSubmitted&&c.lastSubmitted.status>=MTLCommandBufferStatusCompleted){
+        if(c.lastSubmitted.status==MTLCommandBufferStatusError)NSLog(@"raylib Metal command buffer: %@",c.lastSubmitted.error);
+        c.lastSubmitted=nil;
+    }
+    return !(c.previousSubmitted&&c.lastSubmitted)&&FlushUploads(c);
+}
+static id<MTLTexture> MatchDepth(BennoMetalContext *c,id<MTLTexture> depth,id<MTLTexture> color)
+{
+    if(depth.width==color.width&&depth.height==color.height)return depth;
+    return Texture(c,(unsigned)color.width,(unsigned)color.height,MTLPixelFormatDepth32Float,MTLTextureUsageRenderTarget,MTLStorageModePrivate);
+}
+static bool Begin(BennoMetalContext *c,id<MTLTexture> color,id<MTLTexture> depth,const float *clear)
+{
+    if(!c||!color||!depth||c.encoder||color.width!=depth.width||color.height!=depth.height||!ReadyForCommand(c))return false;
     MTLRenderPassDescriptor *p=[MTLRenderPassDescriptor renderPassDescriptor];
     p.colorAttachments[0].texture=color;
-    p.colorAttachments[0].loadAction=MTLLoadActionClear;
+    p.colorAttachments[0].loadAction=clear?MTLLoadActionClear:MTLLoadActionLoad;
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
-    p.colorAttachments[0].clearColor=MTLClearColorMake(clear[0],clear[1],clear[2],clear[3]);
-    p.depthAttachment.texture=c.depth; p.depthAttachment.loadAction=MTLLoadActionClear;
-    p.depthAttachment.storeAction=MTLStoreActionDontCare; p.depthAttachment.clearDepth=1.0;
+    if(clear)p.colorAttachments[0].clearColor=MTLClearColorMake(clear[0],clear[1],clear[2],clear[3]);
+    p.depthAttachment.texture=depth;
+    p.depthAttachment.loadAction=clear?MTLLoadActionClear:MTLLoadActionLoad;
+    p.depthAttachment.storeAction=MTLStoreActionStore;p.depthAttachment.clearDepth=1.0;
     if(!c.command)c.command=[c.queue commandBuffer];
     c.encoder=[c.command renderCommandEncoderWithDescriptor:p];
-    if(!c.encoder){c.command=nil;return false;}
+    if(!c.encoder)return false;
+    c.passColor=color;c.depth=depth;
     c.rgbaTarget=color.pixelFormat==MTLPixelFormatRGBA8Unorm;
     [c.encoder setRenderPipelineState:(c.rgbaTarget?c.rgbaPipelines:c.bgraPipelines)[RL_METAL_BLEND_ALPHA]];
     [c.encoder setViewport:(MTLViewport){0,0,color.width,color.height,0,1}];
     return true;
 }
+bool rlMetalHasDrawable(RLMetalContext handle)
+{
+    BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+    return c.drawable!=nil;
+}
+void rlMetalEndPass(RLMetalContext handle)
+{
+    BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+    if(c.encoder)[c.encoder endEncoding];
+    c.encoder=nil;c.passColor=nil;c.depth=nil;
+}
 bool rlMetalBeginFrame(RLMetalContext handle,const float clear[4])
 {
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
-        if(!c||!c.layer||c.encoder||!clear||![NSThread isMainThread])return false;
-        // A command buffer interrupted by a UIKit transition must not poison
-        // every subsequent frame. Retire completed buffers before acquisition.
-        if(c.previousSubmitted&&c.previousSubmitted.status>=MTLCommandBufferStatusCompleted){
-            if(c.previousSubmitted.status==MTLCommandBufferStatusError)
-                NSLog(@"raylib Metal previous command buffer: %@",c.previousSubmitted.error);
-            c.previousSubmitted=nil;
-        }
-        if(c.lastSubmitted&&c.lastSubmitted.status>=MTLCommandBufferStatusCompleted){
-            if(c.lastSubmitted.status==MTLCommandBufferStatusError)
-                NSLog(@"raylib Metal command buffer: %@",c.lastSubmitted.error);
-            c.lastSubmitted=nil;
-        }
-        // Never block the UIKit thread waiting for GPU queue capacity.
-        if(c.previousSubmitted&&c.lastSubmitted)return false;
+        if(!c||!c.layer||c.encoder||!clear||![NSThread isMainThread]||!ReadyForCommand(c))return false;
+        if(c.drawable)return Begin(c,c.drawable.texture,c.screenDepth,NULL);
 #ifdef BENNO_RLMETAL_SDL
         if(c.window){
-            int w=0,h=0; SDL_Metal_GetDrawableSize(c.window,&w,&h);
+            int w=0,h=0;SDL_Metal_GetDrawableSize(c.window,&w,&h);
             if(w<=0||h<=0)return false;
-            c.layer.drawableSize=CGSizeMake(w,h);
+            CGSize size=CGSizeMake(w,h);
+            if(!CGSizeEqualToSize(c.layer.drawableSize,size))c.layer.drawableSize=size;
         }
 #endif
         id<CAMetalDrawable> drawable=[c.layer nextDrawable];
         if(!drawable)return false;
-        if(!Begin(c,drawable.texture,clear)){rlMetalAbortFrame(handle);return false;}
-        c.drawable=drawable; c.renderingOffscreen=false;return true;
+        c.screenDepth=MatchDepth(c,c.screenDepth,drawable.texture);
+        if(!Begin(c,drawable.texture,c.screenDepth,clear))return false;
+        c.drawable=drawable;c.renderingOffscreen=false;return true;
+    }
+}
+RLMetalTexture rlMetalCreateRenderTexture(RLMetalContext handle,unsigned w,unsigned h,bool depth)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        if(!c)return NULL;
+        id<MTLTexture> t=Texture(c,w,h,depth?MTLPixelFormatDepth32Float:MTLPixelFormatRGBA8Unorm,
+            MTLTextureUsageRenderTarget|(depth?0:MTLTextureUsageShaderRead),MTLStorageModePrivate);
+        return t?(__bridge_retained void*)t:NULL;
+    }
+}
+bool rlMetalBeginTarget(RLMetalContext handle,RLMetalTexture color,RLMetalTexture depth,const float *clear)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        id<MTLTexture> t=(__bridge id<MTLTexture>)color,d=(__bridge id<MTLTexture>)depth;
+        if(!c||!t||!d||t.device!=c.device||d.device!=c.device||
+           t.pixelFormat!=MTLPixelFormatRGBA8Unorm||d.pixelFormat!=MTLPixelFormatDepth32Float||
+           !(t.usage&MTLTextureUsageRenderTarget)||!(d.usage&MTLTextureUsageRenderTarget))return false;
+        return Begin(c,t,d,clear);
     }
 }
 bool rlMetalClearFrame(RLMetalContext handle,const float clear[4])
 {
-    BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
-    if(!c.encoder||!c.drawable||!clear)return false;
-    [c.encoder endEncoding];c.encoder=nil;
-    return Begin(c,c.drawable.texture,clear);
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        if(!c.encoder||!c.passColor||!clear)return false;
+        id<MTLTexture> color=c.passColor,depth=c.depth;
+        rlMetalEndPass(handle);
+        return Begin(c,color,depth,clear);
+    }
 }
 bool rlMetalBeginOffscreen(RLMetalContext handle,unsigned w,unsigned h,const float clear[4])
 {
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
-        if(!c||c.encoder||!w||!h||!clear)return false;
+        if(!c||c.command||c.encoder||!w||!h||!clear||!ReadyForCommand(c))return false;
         id<MTLTexture> color=c.offscreen;
         if(color.width!=w||color.height!=h)
             color=Texture(c,w,h,MTLPixelFormatRGBA8Unorm,MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead,MTLStorageModePrivate);
-        if(!Begin(c,color,clear))return false;
-        c.offscreen=color; c.renderingOffscreen=true;return true;
+        c.offscreenDepth=MatchDepth(c,c.offscreenDepth,color);
+        if(!Begin(c,color,c.offscreenDepth,clear))return false;
+        c.offscreen=color;c.renderingOffscreen=true;return true;
     }
 }
 RLMetalMesh rlMetalCreateMesh(RLMetalContext handle,const RLMetalVertex *vertices,size_t count,const uint16_t *indices,size_t n)
@@ -385,18 +438,49 @@ RLMetalTexture rlMetalCreateTexture(RLMetalContext handle,unsigned w,unsigned h,
     }
 }
 void rlMetalDestroyTexture(RLMetalTexture texture){if(texture){(void)CFBridgingRelease(texture);}}
+static id<MTLBlitCommandEncoder> UploadEncoder(BennoMetalContext *c)
+{
+    if(!c||c.command||c.encoder)return nil;
+    if(!c.uploads)c.uploads=[c.queue commandBuffer];
+    return [c.uploads blitCommandEncoder];
+}
 bool rlMetalUpdateTexture(RLMetalContext handle,RLMetalTexture texture,unsigned w,unsigned h,const void *rgba)
 {
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
         id<MTLTexture> t=(__bridge id<MTLTexture>)texture;
-        if(!c||!t||!rgba||c.encoder||!w||!h||t.device!=c.device||
+        if(!c||!t||!rgba||c.command||c.encoder||!w||!h||t.device!=c.device||
            t.pixelFormat!=MTLPixelFormatRGBA8Unorm||t.width!=w||t.height!=h||
-           t.storageMode==MTLStorageModePrivate||t.storageMode==MTLStorageModeMemoryless)return false;
-        [c.lastSubmitted waitUntilCompleted];
-        if(c.lastSubmitted&&c.lastSubmitted.status!=MTLCommandBufferStatusCompleted)return false;
-        [t replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:rgba bytesPerRow:(NSUInteger)w*4];
-        return true;
+           t.storageMode==MTLStorageModeMemoryless)return false;
+        NSUInteger row=(NSUInteger)w*4,pitch=(row+255)&~(NSUInteger)255;
+        id<MTLBuffer> staging=[c.device newBufferWithLength:pitch*h options:MTLResourceStorageModeShared];
+        if(!staging)return false;
+        for(unsigned y=0;y<h;y++)memcpy((uint8_t*)staging.contents+y*pitch,(const uint8_t*)rgba+y*row,row);
+        id<MTLBlitCommandEncoder> blit=UploadEncoder(c);
+        if(!blit)return false;
+        [blit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:pitch sourceBytesPerImage:pitch*h sourceSize:MTLSizeMake(w,h,1)
+          toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        if(t.mipmapLevelCount>1)[blit generateMipmapsForTexture:t];
+        [blit endEncoding];return true;
+    }
+}
+RLMetalTexture rlMetalGenerateMipmaps(RLMetalContext handle,RLMetalTexture texture)
+{
+    @autoreleasepool {
+        BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
+        id<MTLTexture> src=(__bridge id<MTLTexture>)texture;
+        if(!c||!src||c.command||c.encoder||src.device!=c.device||src.textureType!=MTLTextureType2D||
+           src.pixelFormat!=MTLPixelFormatRGBA8Unorm||(src.usage&MTLTextureUsageRenderTarget))return NULL;
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat width:src.width height:src.height mipmapped:YES];
+        d.usage=MTLTextureUsageShaderRead;d.storageMode=MTLStorageModePrivate;
+        id<MTLTexture> dst=[c.device newTextureWithDescriptor:d];
+        if(!dst)return NULL;
+        id<MTLBlitCommandEncoder> blit=UploadEncoder(c);
+        if(!blit)return NULL;
+        [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(src.width,src.height,1)
+          toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        [blit generateMipmapsForTexture:dst];[blit endEncoding];
+        return (__bridge_retained void*)dst;
     }
 }
 bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture texture,size_t first,size_t count,const float *mvp,const RLMetalSceneDrawState *state)
@@ -441,7 +525,7 @@ bool rlMetalDrawScene(RLMetalContext handle,RLMetalMesh mesh,RLMetalTexture text
     id<MTLTexture> second=state&&state->secondary?(__bridge id<MTLTexture>)state->secondary:c.white;
     id<MTLTexture> third=state&&state->tertiary?(__bridge id<MTLTexture>)state->tertiary:c.white;
     id<MTLTexture> cube=state&&state->cubemap?(__bridge id<MTLTexture>)state->cubemap:c.whiteCube;
-    if(t.textureType!=MTLTextureType2D||second.textureType!=MTLTextureType2D||third.textureType!=MTLTextureType2D||cube.textureType!=MTLTextureTypeCube)return false;
+    if(t.textureType!=MTLTextureType2D||second.textureType!=MTLTextureType2D||third.textureType!=MTLTextureType2D||cube.textureType!=MTLTextureTypeCube||t==c.passColor||second==c.passColor||third==c.passColor)return false;
     [c.encoder setFragmentTexture:t atIndex:0];
     [c.encoder setFragmentTexture:second atIndex:1];
     [c.encoder setFragmentTexture:third atIndex:2];
@@ -462,8 +546,8 @@ bool rlMetalEndFrame(RLMetalContext handle)
 {
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
-        if(!c.encoder)return false;
-        [c.encoder endEncoding]; c.encoder=nil;
+        if(!c.command)return false;
+        rlMetalEndPass(handle);
         if(c.drawable)[c.command presentDrawable:c.drawable];
         [c.command commit];
         if(c.lastSubmitted)c.previousSubmitted=c.lastSubmitted;
@@ -477,8 +561,8 @@ void rlMetalAbortFrame(RLMetalContext handle)
     @autoreleasepool {
         BennoMetalContext *c=(__bridge BennoMetalContext *)handle;
         if(!c)return;
-        if(c.encoder)[c.encoder endEncoding];
-        c.encoder=nil;c.command=nil;c.drawable=nil;c.renderingOffscreen=false;
+        rlMetalEndPass(handle);
+        c.command=nil;c.drawable=nil;c.renderingOffscreen=false;
     }
 }
 bool rlMetalReadPixels(RLMetalContext handle,void *rgba,size_t capacity)

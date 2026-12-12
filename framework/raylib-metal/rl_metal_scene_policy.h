@@ -12,6 +12,23 @@ static inline size_t MetalScenePixelBytes(int w,int h)
 {
     return w>0&&h>0&&w<=4096&&h<=4096?(size_t)w*h*4:0;
 }
+static inline int MetalSceneMipLevels(int w,int h)
+{
+    if(!MetalScenePixelBytes(w,h))return 0;
+    int levels=1;
+    while(w>1||h>1){w=w>1?w/2:1;h=h>1?h/2:1;levels++;}
+    return levels;
+}
+static inline size_t MetalSceneMipBytes(int w,int h)
+{
+    if(!MetalScenePixelBytes(w,h))return 0;
+    size_t bytes=0;
+    for(;;){
+        bytes+=(size_t)w*h*4;
+        if(w==1&&h==1)return bytes;
+        w=w>1?w/2:1;h=h>1?h/2:1;
+    }
+}
 static inline bool MetalSceneVertexRange(size_t capacity,size_t offset,size_t stride,size_t index,size_t width)
 {
     if(!stride||offset>capacity||index>(capacity-offset)/stride)return false;

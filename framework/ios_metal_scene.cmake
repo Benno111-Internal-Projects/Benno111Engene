@@ -398,7 +398,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[unsigned int rlLoadTextureDepth(int width, int height, bool useRenderBuffer)
 {]==] [==[unsigned int rlLoadTextureDepth(int width, int height, bool useRenderBuffer)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneSkip();return 0; }
+    if (rlMetalSceneActive()) { return rlMetalSceneLoadDepth(width,height); }
 ]==])
     benno_metal_replace(source [==[unsigned int rlLoadTextureCubemap(const void *data, int size, int format, int mipmapCount)
 {]==] [==[unsigned int rlLoadTextureCubemap(const void *data, int size, int format, int mipmapCount)
@@ -418,7 +418,7 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[void rlGenTextureMipmaps(unsigned int id, int width, int height, int format, int *mipmaps)
 {]==] [==[void rlGenTextureMipmaps(unsigned int id, int width, int height, int format, int *mipmaps)
 {
-    if (rlMetalSceneActive()) { if(mipmaps)*mipmaps=1;return; }
+    if (rlMetalSceneActive()) { rlMetalSceneGenMipmaps(id,mipmaps);return; }
 ]==])
     benno_metal_replace(source [==[void *rlReadTexturePixels(unsigned int id, int width, int height, int format)
 {]==] [==[void *rlReadTexturePixels(unsigned int id, int width, int height, int format)
@@ -433,22 +433,22 @@ int rlGetVersion(void)
     benno_metal_replace(source [==[unsigned int rlLoadFramebuffer(void)
 {]==] [==[unsigned int rlLoadFramebuffer(void)
 {
-    if (rlMetalSceneActive()) { rlMetalSceneSkip();return 0; }
+    if (rlMetalSceneActive()) { return rlMetalSceneLoadFramebuffer(); }
 ]==])
     benno_metal_replace(source [==[void rlFramebufferAttach(unsigned int fboId, unsigned int texId, int attachType, int texType, int mipLevel)
 {]==] [==[void rlFramebufferAttach(unsigned int fboId, unsigned int texId, int attachType, int texType, int mipLevel)
 {
-    if (rlMetalSceneActive()) { return; }
+    if (rlMetalSceneActive()) { rlMetalSceneFramebufferAttach(fboId,texId,attachType,texType,mipLevel);return; }
 ]==])
     benno_metal_replace(source [==[bool rlFramebufferComplete(unsigned int id)
 {]==] [==[bool rlFramebufferComplete(unsigned int id)
 {
-    if (rlMetalSceneActive()) { return false; }
+    if (rlMetalSceneActive()) { return rlMetalSceneFramebufferComplete(id); }
 ]==])
     benno_metal_replace(source [==[void rlUnloadFramebuffer(unsigned int id)
 {]==] [==[void rlUnloadFramebuffer(unsigned int id)
 {
-    if (rlMetalSceneActive()) { return; }
+    if (rlMetalSceneActive()) { rlMetalSceneDeleteFramebuffer(id);return; }
 ]==])
     benno_metal_replace(source [==[unsigned int rlLoadVertexBuffer(const void *buffer, int size, bool dynamic)
 {]==] [==[unsigned int rlLoadVertexBuffer(const void *buffer, int size, bool dynamic)

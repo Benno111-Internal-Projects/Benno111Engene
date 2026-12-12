@@ -19,6 +19,12 @@ int main(void)
     CHECK(p[0]==0&&p[1]==255&&p[2]==0&&p[3]==255);
     packed=0x1234;MetalSceneDecodePixel(SCENE_RGBA4444,(uint8_t*)&packed,p);
     CHECK(p[0]==17&&p[1]==34&&p[2]==51&&p[3]==68);
+    CHECK(MetalSceneMipLevels(1,1)==1);
+    CHECK(MetalSceneMipLevels(5,3)==3);
+    CHECK(MetalSceneMipLevels(4096,4096)==13);
+    CHECK(MetalSceneMipBytes(1,1)==4);
+    CHECK(MetalSceneMipBytes(5,3)==72);
+    CHECK(MetalSceneMipBytes(0,1)==0);
     MetalFrameGate gate={0};
     CHECK(!MetalFrameCanAttempt(&gate,false));
     CHECK(!gate.attempted);
@@ -39,5 +45,5 @@ int main(void)
     CHECK(!MetalFrameFinish(&gate,true,true,22));
     CHECK(MetalFrameCanAttempt(&gate,true));
     CHECK(!MetalFrameFinish(&gate,true,false,40));
-    puts("35 native Metal scene and frame lifecycle checks passed");return 0;
+    puts("Native Metal scene, mipmap and frame lifecycle checks passed");return 0;
 }

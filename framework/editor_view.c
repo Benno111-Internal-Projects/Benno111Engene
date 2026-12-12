@@ -71,9 +71,6 @@ static void RestoreDrawable(EngineRenderPass state)
 }
 RenderTexture2D EngineLoadRenderTarget(int width, int height)
 {
-#if defined(RENDER_FRAMEWORK_IOS)
-    if(rlMetalSceneActive()){rlMetalSceneSkip();return (RenderTexture2D){0};}
-#endif
     EngineRenderPass state = SaveDrawable();
     RenderTexture2D target = {0};
     if (width > 0 && height > 0) {
@@ -85,7 +82,7 @@ RenderTexture2D EngineLoadRenderTarget(int width, int height)
 #if defined(RENDER_FRAMEWORK_IOS)
         // The GLES2 extension table can underreport depth precision. Prefer
         // a real 24-bit depth attachment on Apple hardware when supported.
-        if (target.id && target.depth.id) {
+        if (!rlMetalSceneActive() && target.id && target.depth.id) {
             glBindRenderbuffer(GL_RENDERBUFFER,target.depth.id);
             GLint bits=0;
             glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_DEPTH_SIZE,&bits);
