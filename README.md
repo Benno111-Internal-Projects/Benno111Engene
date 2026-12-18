@@ -200,3 +200,10 @@ sculpting. Use **Objects** to return to prefab editing.
 **Save** stores the terrain in the same scene file as the objects. Older
 object-only saves still load. In play mode, the player follows the ground height while walking and the physics ball collides with the terrain. Place
 prefabs on the terrain using the existing object controls.
+
+
+## Editable voxel worlds
+
+`voxel_chunks.h` provides a fixed-height (64), 16×16 column-chunk pool, signed world coordinates, deterministic caller-defined generation and slot release callbacks. Stream up to radius 3 with `VoxelWorldStream`, use `VoxelGet` and `VoxelSet` for blocks, and rebuild dirty meshes on the graphics thread. Zero is air; unloaded positions read as air. The caller owns persistence and rendering; allocate the world on the heap. Single-threaded API.
+
+`water_handler.h` uses that pool for bounded snapshot-based voxel water steps (source strength 8, weaker spreading/falling cells); call at a fixed interval around active players, and query immersion with `VoxelWaterContains`. Water uses a caller-selected block ID and does not displace solid blocks. Fluid outside the simulated/loaded area is paused. Enable `BENNO111_BUILD_VOXEL_TESTS` to build the host regression test.
