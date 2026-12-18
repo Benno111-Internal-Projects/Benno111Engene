@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "voxel_chunks.h"
 #include "water_handler.h"
 #include <assert.h>
@@ -13,5 +16,16 @@ int main(void){
  assert(VoxelSet(w,-1,1,-1,0,0));for(int i=0;i<10;i++)VoxelWaterStep(w,5,-1,-1,3);
  assert(VoxelGet(w,0,1,-1)==0);
  VoxelWorldStream(w,1600,1600,1);assert(!VoxelLoaded(w,-1,-1));
+ VoxelCoord hi=VOXEL_COORD_MAX,lo=VOXEL_COORD_MIN;
+ assert(VoxelChunkCoord(INT64_MIN)==INT64_MIN/16);
+ VoxelWorldStream(w,hi,lo,VOXEL_RADIUS_MAX);
+ assert(VoxelLoaded(w,hi,lo)&&VoxelGet(w,hi,0,lo)==1);
+ assert(VoxelSet(w,hi,1,lo,5,8));VoxelWaterStep(w,5,hi,lo,3);
+ assert(VoxelWaterContains(w,5,hi,1,lo)&&VoxelWaterContains(w,5,hi+1,1,lo));
+ VoxelWorldStream(w,lo,hi,VOXEL_RADIUS_MAX);
+ assert(!VoxelLoaded(w,hi,lo)&&VoxelLoaded(w,lo,hi));
+ VoxelWorldStream(w,INT64_MIN,INT64_MAX,VOXEL_RADIUS_MAX);
+ assert(VoxelLoaded(w,lo,hi)); /* Unsafe endpoints are rejected. */
+ assert(VoxelGet(w,INT64_MIN,0,INT64_MAX)==0);
  VoxelWorldDestroy(w);free(w);return 0;
 }
